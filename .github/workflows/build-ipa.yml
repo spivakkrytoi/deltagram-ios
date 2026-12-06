@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-27
     timeout-minutes: 355
     env:
       SOURCE_DIR: /Users/Shared/telegram-ios
@@ -46,7 +46,7 @@ jobs:
       - name: Select Xcode 27.1
         run: |
           set -e
-          for candidate in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app; do
+          for candidate in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app /Applications/Xcode_27.1*.app; do
             if [ -d "$candidate" ]; then
               sudo xcode-select -s "$candidate/Contents/Developer"
               break
