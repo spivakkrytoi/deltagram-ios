@@ -1,0 +1,153 @@
+name: Build DeltaGram iOS (unsigned IPA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Bazel configuration"
+        required: true
+        default: release_arm64
+        type: choice
+        options:
+          - release_arm64
+          - debug_arm64
+  push:
+    branches: [ main ]
+    paths:
+      - "patches/**"
+      - "config/**"
+      - "UPSTREAM_COMMIT"
+      - ".github/workflows/build-ipa.yml"
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 355
+    env:
+      SOURCE_DIR: /Users/Shared/telegram-ios
+      BAZEL_USER_ROOT: /private/var/tmp/_bazel_deltagram
+      CONFIGURATION: ${{ github.event.inputs.configuration || 'release_arm64' }}
+
+    steps:
+      - name: Checkout DeltaGram iOS
+        uses: actions/checkout@v4
+
+      - name: Runner info
+        run: |
+          sw_vers
+          sysctl -n hw.ncpu hw.memsize
+          df -h /
+          ls -d /Applications/Xcode*.app
+
+      - name: Select Xcode 27.1
+        run: |
+          set -e
+          for candidate in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app; do
+            if [ -d "$candidate" ]; then
+              sudo xcode-select -s "$candidate/Contents/Developer"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcodebuild -version | grep -q "Xcode 27.1" || { echo "::error::Xcode 27.1 not found on this runner"; exit 1; }
+
+      - name: Free disk space
+        run: |
+          set +e
+          XCODE_KEEP="$(xcode-select -p | sed 's#/Contents/Developer##')"
+          for x in /Applications/Xcode*.app; do
+            [ "$x" != "$XCODE_KEEP" ] && sudo rm -rf "$x" &
+          done
+          sudo rm -rf ~/Library/Android /usr/local/share/dotnet ~/.dotnet /usr/local/lib/node_modules ~/hostedtoolcache /Users/runner/hostedtoolcache &
+          xcrun simctl delete all >/dev/null 2>&1
+          wait
+          df -h /
+
+      - name: Clone upstream Telegram-iOS
+        run: |
+          set -ex
+          UPSTREAM_COMMIT="$(cat UPSTREAM_COMMIT | tr -d '[:space:]')"
+          sudo mkdir -p /Users/Shared
+          sudo chown "$(whoami)" /Users/Shared
+          git clone --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git "$SOURCE_DIR"
+          cd "$SOURCE_DIR"
+          git checkout "$UPSTREAM_COMMIT"
+          git submodule update --init --recursive --depth 1 --jobs 8 || git submodule update --init --recursive --jobs 8
+          git log -1 --oneline
+
+      - name: Apply DeltaGram patch
+        run: |
+          set -ex
+          cd "$SOURCE_DIR"
+          git apply --whitespace=nowarn --binary "$GITHUB_WORKSPACE/patches/deltagram.patch"
+          git status --short | head -50
+
+      - name: Write build configuration
+        env:
+          DG_API_ID: ${{ secrets.DG_API_ID }}
+          DG_API_HASH: ${{ secrets.DG_API_HASH }}
+        run: |
+          set -e
+          if [ -z "$DG_API_ID" ] || [ -z "$DG_API_HASH" ]; then
+            echo "::error::Repository secrets DG_API_ID and DG_API_HASH are required"
+            exit 1
+          fi
+          python3 - <<'EOF'
+          import json, os
+          path = os.path.join(os.environ["GITHUB_WORKSPACE"], "config", "deltagram-configuration.json")
+          config = json.load(open(path))
+          config["api_id"] = os.environ["DG_API_ID"]
+          config["api_hash"] = os.environ["DG_API_HASH"]
+          out = os.path.join(os.environ["SOURCE_DIR"], "build-system", "deltagram-configuration.json")
+          json.dump(config, open(out, "w"), indent=2)
+          EOF
+
+      - name: Build
+        run: |
+          set -ex
+          cd "$SOURCE_DIR"
+          BUILD_NUMBER=$(( $(cat build_number_offset) + ${{ github.run_number }} + 100000 ))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')" >> "$GITHUB_ENV"
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --overrideXcodeVersion \
+            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            build \
+            --configurationPath=build-system/deltagram-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration="$CONFIGURATION" \
+            --buildNumber="$BUILD_NUMBER"
+
+      - name: Package unsigned IPA
+        run: |
+          set -ex
+          cd "$SOURCE_DIR"
+          IPA="$(ls -t bazel-bin/Telegram/Telegram.ipa bazel-out/applebin_ios-ios_arm64*/bin/Telegram/Telegram.ipa 2>/dev/null | head -1)"
+          test -n "$IPA"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$IPA" "$GITHUB_WORKSPACE/out/DeltaGram-${APP_VERSION}-${BUILD_NUMBER}.ipa"
+          ls -la "$GITHUB_WORKSPACE/out"
+          unzip -l "$GITHUB_WORKSPACE/out/"*.ipa | grep -E "Payload/[^/]+/(Info.plist|PlugIns/)" | head -20
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeltaGram-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}
+          path: out/*.ipa
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bazel-logs
+          path: |
+            ${{ env.BAZEL_USER_ROOT }}/**/command.log
+          if-no-files-found: ignore
+          retention-days: 7
