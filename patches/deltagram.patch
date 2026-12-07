@@ -20224,6 +20224,56 @@ index 0038369a..9cf4e436 100644
      if (signatureDict != nil) {
          for (id<NSCopying> key in signatureDict.allKeys) {
              dataDict[key] = signatureDict[key];
+diff --git a/submodules/DebugSettingsUI/Sources/DebugController.swift b/submodules/DebugSettingsUI/Sources/DebugController.swift
+index a0868459..ec748891 100644
+--- a/submodules/DebugSettingsUI/Sources/DebugController.swift
++++ b/submodules/DebugSettingsUI/Sources/DebugController.swift
+@@ -2797,8 +2797,43 @@ public func debugController(sharedContext: SharedAccountContext, context: Accoun
+     
+     let controller = ItemListController(sharedContext: sharedContext, state: signal)
+     arguments.openLogs = { [weak controller, weak arguments] in
+-        guard let controller, let arguments,
+-              let sourceNode = controller.itemNode(forTag: DebugControllerItemTag.sendLogs) as? ItemListActionItemNode else {
++        guard let controller, let arguments else {
++            return
++        }
++        if arguments.context == nil {
++            // DeltaGram: before login there is no chat to send logs to, and Mail may be missing
++            // (MFMailComposeViewController then crashes), so share a zip through the system sheet.
++            let _ = (Logger.shared.collectLogs()
++            |> deliverOnMainQueue).start(next: { [weak controller] logs in
++                var rawLogData = Data()
++                for (name, path) in logs {
++                    rawLogData.append("\n\n------ File: \(name) ------\n".data(using: .utf8)!)
++                    if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
++                        rawLogData.append(data)
++                    }
++                }
++                let directory = NSTemporaryDirectory() + "dg-logs-\(Int64.random(in: 0 ... Int64.max))"
++                let _ = try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
++                let textPath = directory + "/DeltaGram-iOS-Log.txt"
++                let zipPath = directory + "/DeltaGram-iOS-Log.zip"
++                let _ = try? rawLogData.write(to: URL(fileURLWithPath: textPath))
++                SSZipArchive.createZipFile(atPath: zipPath, withFilesAtPaths: [textPath])
++                let shareUrl = URL(fileURLWithPath: FileManager.default.fileExists(atPath: zipPath) ? zipPath : textPath)
++                guard let presenter = controller?.view.window?.rootViewController ?? arguments.getRootController() else {
++                    return
++                }
++                var top = presenter
++                while let presented = top.presentedViewController {
++                    top = presented
++                }
++                let share = UIActivityViewController(activityItems: [shareUrl], applicationActivities: nil)
++                share.popoverPresentationController?.sourceView = top.view
++                share.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
++                top.present(share, animated: true)
++            })
++            return
++        }
++        guard let sourceNode = controller.itemNode(forTag: DebugControllerItemTag.sendLogs) as? ItemListActionItemNode else {
+             return
+         }
+         var options: [DebugLogAction] = [.sendLogs, .sendShareLogs]
 diff --git a/submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m b/submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m
 index 7684c21b..ceb69b83 100644
 --- a/submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m
@@ -20262,10 +20312,26 @@ index c3f81b5f..11036d91 100644
                          return initializedNetwork(accountId: id, arguments: networkArguments, supplementary: supplementary, datacenterId: initialDatacenterId, keychain: keychain, basePath: path, testingEnvironment: beginWithTestingEnvironment, languageCode: localizationSettings?.primaryComponent.languageCode, proxySettings: proxySettings, networkSettings: networkSettings, networkEngine: networkEngine, phoneNumber: nil, useRequestTimeoutTimers: useRequestTimeoutTimers, appConfiguration: appConfig, awaitsLaunchLead: false)
                          |> map { network -> AccountResult in
 diff --git a/submodules/TelegramCore/Sources/Network/Network.swift b/submodules/TelegramCore/Sources/Network/Network.swift
-index 1072269c..1be4213b 100644
+index 1072269c..ff988027 100644
 --- a/submodules/TelegramCore/Sources/Network/Network.swift
 +++ b/submodules/TelegramCore/Sources/Network/Network.swift
-@@ -648,17 +648,14 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+@@ -586,7 +586,14 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             
+             apiEnvironment = apiEnvironment.withUpdatedNetworkSettings((networkSettings ?? NetworkSettings.defaultSettings).mtNetworkSettings)
+             apiEnvironment.accessHostOverride = networkSettings?.backupHostOverride
+-            
++            if !testingEnvironment {
++                // DeltaGram: DC2 is always our server. An override wins over any address set stored
++                // from an earlier run, the backup-IP lookup or help.getConfig.
++                apiEnvironment.datacenterAddressOverrides = [
++                    NSNumber(value: 2): MTDatacenterAddress(ip: "150.241.69.39", port: 2398, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil)
++                ]
++            }
++
+             var appDataUpdatedImpl: ((Data?) -> Void)?
+             let syncValue = Atomic<Data?>(value: nil)
+             let appDataDisposable = (arguments.appData
+@@ -648,17 +655,14 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
                      3: ["149.154.175.117"]
                  ]
              } else {
@@ -20286,6 +20352,16 @@ index 1072269c..1be4213b 100644
              }
              
              context.keychain = keychain
+@@ -689,7 +693,8 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             #endif
+             
+             if !supplementary {
+-                context.setDiscoverBackupAddressListSignal(MTBackupAddressSignals.fetchBackupIps(testingEnvironment, currentContext: context, additionalSource: wrappedAdditionalSource, phoneNumber: phoneNumber, mainDatacenterId: datacenterId))
++                // DeltaGram: no backup-IP lookup (it returns Telegram's official addresses).
++                let _ = wrappedAdditionalSource
+                 let externalRequestVerificationStream = arguments.externalRequestVerificationStream
+                 context.setExternalRequestVerification({ nonce in
+                     return MTSignal(generator: { subscriber in
 diff --git a/submodules/TelegramCore/Sources/SyncCore/SyncCore_NetworkEngineSettings.swift b/submodules/TelegramCore/Sources/SyncCore/SyncCore_NetworkEngineSettings.swift
 index 17aad0b7..80131230 100644
 --- a/submodules/TelegramCore/Sources/SyncCore/SyncCore_NetworkEngineSettings.swift
