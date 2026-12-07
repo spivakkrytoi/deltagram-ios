@@ -65,6 +65,13 @@ jobs:
           sudo rm -rf ~/Library/Android /usr/local/share/dotnet ~/.dotnet /usr/local/lib/node_modules ~/hostedtoolcache /Users/runner/hostedtoolcache &
           xcrun simctl delete all >/dev/null 2>&1
           wait
+          # Some third-party builds (dav1d's iPhoneOS meson cross file) hard-code /Applications/Xcode.app.
+          if [ "$XCODE_KEEP" != "/Applications/Xcode.app" ]; then
+            sudo rm -rf /Applications/Xcode.app
+            sudo ln -sfn "$XCODE_KEEP" /Applications/Xcode.app
+          fi
+          ls -la /Applications | grep -i xcode
+          /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version
           df -h /
 
       - name: Clone upstream Telegram-iOS
