@@ -26508,10 +26508,10 @@ index 00000000..999b40e0
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift b/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift
 new file mode 100644
-index 00000000..b8a9430e
+index 00000000..f37d9f18
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,174 @@
 +import Foundation
 +import UIKit
 +import TelegramCore
@@ -26673,10 +26673,16 @@ index 00000000..b8a9430e
 +    }
 +
 +    private func openShop(_ id: String) {
++        // The shop bot lives in the real Telegram. Hand the t.me link to the
++        // system: it opens Telegram through its universal link, or Safari
++        // when Telegram is not installed. DeltaGram's own link router must
++        // not see it, or the bot would open inside DeltaGram.
 +        let url = DeltaGramFramePickerController.shopUrl + id
-+        let openUrl = self.openUrl
 +        self.dismiss(animated: true, completion: {
-+            openUrl(url)
++            guard let parsed = URL(string: url) else {
++                return
++            }
++            UIApplication.shared.open(parsed, options: [:], completionHandler: nil)
 +        })
 +    }
 +}
@@ -28050,10 +28056,10 @@ index 00000000..6641202f
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramWallet.swift b/submodules/DeltaGramUI/Sources/DeltaGramWallet.swift
 new file mode 100644
-index 00000000..f0389cdc
+index 00000000..11be1095
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramWallet.swift
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,99 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -28090,6 +28096,33 @@ index 00000000..f0389cdc
 +        let card = card ?? DeltaGramWallet.walletCard(userId: peer.id.id._internalGetInt64Value())
 +        let screen = PeerWalletScreen(context: context, peer: peer, card: card, sourceView: sourceView, sendMoney: { _ in
 +            DeltaGramWallet.sendMoney(context: context, peer: peer)
++        })
++        let navigation = navigationController ?? (context.sharedContext.mainWindow?.viewController as? NavigationController)
++        navigation?.pushViewController(screen)
++    }
++
++    /// The user's Stars card for the same screen: the balance in Stars (× 10⁹, as the card counts GRAM in nano units)
++    /// and the @username where the GRAM card shows the wallet address.
++    public static func starsCard(userId: Int64, fallbackUsername: String?) -> (card: WalletCard, fiat: String)? {
++        guard let card = DeltaGramRegistry.shared.card(userId: userId) else {
++            return nil
++        }
++        var username = card.username.trimmingCharacters(in: .whitespacesAndNewlines)
++        if username.isEmpty {
++            username = fallbackUsername ?? ""
++        }
++        let address = username.isEmpty ? "STAR 1780 \(card.userId)" : "@" + username
++        let stars = max(0, min(card.stars, Int64.max / 1_000_000_000))
++        return (WalletCard(address: address, balance: stars * 1_000_000_000, stickers: []), DeltaGramFormat.fiatFromStars(card.stars))
++    }
++
++    /// Opens `peer`'s Stars card on `PeerWalletScreen`, flying out of the Stars pill, exactly as the GRAM card does.
++    /// Its Send Stars opens the Stars transfer with the user's @username filled in (an empty recipient on one's own card).
++    public static func openStarsCard(context: AccountContext, peer: EnginePeer, sourceView: UIView?, navigationController: NavigationController?) {
++        let starsCard = DeltaGramWallet.starsCard(userId: peer.id.id._internalGetInt64Value(), fallbackUsername: peer.addressName)
++        let isOwn = peer.id == context.account.peerId
++        let screen = PeerWalletScreen(context: context, peer: peer, card: starsCard?.card ?? WalletCard(address: peer.addressName.map { "@" + $0 } ?? "", balance: 0, stickers: []), sourceView: sourceView, currency: .stars(fiatText: starsCard?.fiat), sendMoney: { _ in
++            DeltaGramSendController.present(context: context, kind: "stars", prefilledUsername: isOwn ? nil : peer.addressName)
 +        })
 +        let navigation = navigationController ?? (context.sharedContext.mainWindow?.viewController as? NavigationController)
 +        navigation?.pushViewController(screen)
@@ -28717,10 +28750,10 @@ index 081ffcc1..b8889d08 100644
              }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+DeltaGram.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+DeltaGram.swift
 new file mode 100644
-index 00000000..aeec1735
+index 00000000..0e2afdc4
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+DeltaGram.swift
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,77 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -28781,8 +28814,9 @@ index 00000000..aeec1735
 +                return
 +            }
 +            if point.x > view.bounds.width + gap / 2.0 {
-+                if userId == context.account.peerId.id._internalGetInt64Value() {
-+                    DeltaGramWallet.openOwnStars(context: context)
++                // The Stars card flies out of the Stars pill as the GRAM card does out of the GRAM pill.
++                if let peer = self.peer, peer.id.id._internalGetInt64Value() == userId {
++                    DeltaGramWallet.openStarsCard(context: context, peer: peer, sourceView: view.deltaGramCompanion ?? view, navigationController: nil)
 +                } else {
 +                    DeltaGramSendController.present(context: context, kind: "stars", prefilledUsername: username.isEmpty ? nil : username)
 +                }
@@ -29323,39 +29357,321 @@ index d1f97fdc..91f34af0 100644
          if !settings.proxySettings.servers.isEmpty {
              if settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
 diff --git a/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift b/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift
-index 8dd678e0..973bcc36 100644
+index 8dd678e0..6ab30e08 100644
 --- a/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift
 +++ b/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift
-@@ -76,7 +76,9 @@ private final class PeerWalletOverlayComponent: Component {
+@@ -16,6 +16,21 @@ import WalletContext
+ import WalletCardComponent
+ import WalletGiftStickerMediaComponent
+ 
++/// DeltaGram: what the screen's card holds. `.stars` is the DeltaMent Stars card: the same card flying out of the
++/// Stars pill, its balance in Stars (the card's `balance` is Stars × 10⁹, as GRAM's nano units), the @username in place
++/// of the address, and Send Stars.
++public enum PeerWalletCurrency: Equatable {
++    case gram
++    case stars(fiatText: String?)
++
++    var isStars: Bool {
++        if case .stars = self {
++            return true
++        }
++        return false
++    }
++}
++
+ private final class PeerWalletTransitionSource {
+     weak var view: UIView?
+     weak var window: UIWindow?
+@@ -35,17 +50,19 @@ private final class PeerWalletOverlayComponent: Component {
+     let context: AccountContext
+     let peer: EnginePeer
+     let card: WalletCard?
++    let currency: PeerWalletCurrency
+     let sendMoney: (PeerWalletScreen) -> Void
+ 
+-    init(context: AccountContext, peer: EnginePeer, card: WalletCard?, sendMoney: @escaping (PeerWalletScreen) -> Void) {
++    init(context: AccountContext, peer: EnginePeer, card: WalletCard?, currency: PeerWalletCurrency, sendMoney: @escaping (PeerWalletScreen) -> Void) {
+         self.context = context
+         self.peer = peer
+         self.card = card
++        self.currency = currency
+         self.sendMoney = sendMoney
+     }
+ 
+     static func ==(lhs: PeerWalletOverlayComponent, rhs: PeerWalletOverlayComponent) -> Bool {
+-        return lhs.context === rhs.context && lhs.peer == rhs.peer && lhs.card == rhs.card
++        return lhs.context === rhs.context && lhs.peer == rhs.peer && lhs.card == rhs.card && lhs.currency == rhs.currency
+     }
+ 
+     final class State: ComponentState {
+@@ -60,7 +77,10 @@ private final class PeerWalletOverlayComponent: Component {
+         var hasOwnWallet: Bool
+         private let disposables = DisposableSet()
+ 
+-        init(context: AccountContext, peer: EnginePeer, card: WalletCard?) {
++        let isStars: Bool
++
++        init(context: AccountContext, peer: EnginePeer, card: WalletCard?, isStars: Bool) {
++            self.isStars = isStars
+             self.peer = peer
+             self.card = nil
+             self.hasOwnWallet = context.walletContext?.stateValue.walletAddress != nil
+@@ -76,7 +96,10 @@ private final class PeerWalletOverlayComponent: Component {
                  if let peer {
                      self.peer = peer
                  }
 -                if let cachedData = cachedData as? CachedUserData {
 +                // DeltaGram: a card the screen was opened with (from the DeltaMent registry) stays when the server has
 +                // none in the user's full info.
-+                if let cachedData = cachedData as? CachedUserData, cachedData.walletCard != nil || self.card == nil {
++                // The Stars card is never the server's TON card.
++                if !self.isStars, let cachedData = cachedData as? CachedUserData, cachedData.walletCard != nil || self.card == nil {
                      self.updateCard(cachedData.walletCard, context: context)
                  }
                  self.updated(transition: .immediate)
-@@ -660,7 +662,8 @@ private final class PeerWalletOverlayComponent: Component {
+@@ -125,7 +148,7 @@ private final class PeerWalletOverlayComponent: Component {
+     }
+ 
+     func makeState() -> State {
+-        return State(context: self.context, peer: self.peer, card: self.card)
++        return State(context: self.context, peer: self.peer, card: self.card, isStars: self.currency.isStars)
+     }
+ 
+     final class View: UIView, UIGestureRecognizerDelegate {
+@@ -539,7 +562,15 @@ private final class PeerWalletOverlayComponent: Component {
+             self.dimView.backgroundColor = environment.theme.contextMenu.dimColor
+             transition.setFrame(view: self.blurView, frame: CGRect(origin: .zero, size: availableSize))
+             transition.setFrame(view: self.dimView, frame: CGRect(origin: .zero, size: availableSize))
++            let isStars = component.currency.isStars
+             let openQr: () -> Void = { [weak state] in
++                if isStars {
++                    // The Stars card has no address to show: its QR sends Stars, as its button does.
++                    if let controller = controller() as? PeerWalletScreen {
++                        component.sendMoney(controller)
++                    }
++                    return
++                }
+                 guard let address = state?.address, !address.isEmpty, let controller = controller() else { return }
+                 controller.push(component.context.sharedContext.makeWalletReceiveScreen(context: component.context, address: address, isOwnWallet: component.peer.id == component.context.account.peerId))
+             }
+@@ -550,7 +581,16 @@ private final class PeerWalletOverlayComponent: Component {
+             var cardTopLimit = max(environment.safeInsets.top, environment.statusBarHeight) + 16.0
+             self.noticeContainer.frame = CGRect(origin: .zero, size: availableSize)
+             let noticeString: String?
+-            if component.peer.id == component.context.account.peerId {
++            if isStars {
++                let stars = (state.balance ?? 0) / 1_000_000_000
++                let amount = presentationStringsFormattedNumber(Int32(clamping: stars), environment.dateTimeFormat.groupingSeparator)
++                if component.peer.id == component.context.account.peerId {
++                    noticeString = environment.strings.baseLanguageCode == "en" ? "Your Stars balance" : "Ваш баланс зірок"
++                } else {
++                    let name = state.peer.displayTitle(strings: environment.strings, displayOrder: component.context.sharedContext.currentPresentationData.with { $0 }.nameDisplayOrder)
++                    noticeString = environment.strings.baseLanguageCode == "en" ? "\(name) has \(amount) Stars" : "\(name) має \(amount) ★"
++                }
++            } else if component.peer.id == component.context.account.peerId {
+                 noticeString = environment.strings.Wallet_PublicBalanceNotice
+             } else if let balance = state.balance {
+                 let amount = formatTonAmountText(balance, dateTimeFormat: environment.dateTimeFormat, formatString: environment.strings.Currency_Grams)
+@@ -602,7 +642,16 @@ private final class PeerWalletOverlayComponent: Component {
+                     address: state.address ?? "",
+                     isVisible: environment.isVisible,
+                     cardPressed: openQr,
+-                    qrPressed: openQr
++                    qrPressed: openQr,
++                    currencyTitle: isStars ? "STARS" : "GRAM",
++                    secondaryTextOverride: {
++                        if case let .stars(fiatText) = component.currency {
++                            return fiatText ?? "—"
++                        }
++                        return nil
++                    }(),
++                    plainAddress: isStars,
++                    currencyGlyph: isStars ? "⭐️" : nil
+                 )),
+                 environment: {},
+                 containerSize: CGSize(width: cardWidth, height: cardHeightLimit)
+@@ -660,7 +709,14 @@ private final class PeerWalletOverlayComponent: Component {
              }
  
              let isOwnWallet = component.peer.id == component.context.account.peerId
 -            let showsWalletInfo = !isOwnWallet && !state.hasOwnWallet
 +            // DeltaGram: with a card to send to, Send runs DeltaGram's transfer even without an own TON wallet.
-+            let showsWalletInfo = !isOwnWallet && !state.hasOwnWallet && state.card == nil
++            let showsWalletInfo = !isStars && !isOwnWallet && !state.hasOwnWallet && state.card == nil
++            let sendTitle: String
++            if isStars {
++                sendTitle = "Send Stars"
++            } else {
++                sendTitle = isOwnWallet ? environment.strings.Wallet_Transaction_OpenWallet : (showsWalletInfo ? environment.strings.Wallet_HowDoesItWork : environment.strings.Wallet_SendMoney)
++            }
              let buttonSize = self.sendButton.update(
                  transition: transition,
                  component: AnyComponent(ButtonComponent(
-@@ -676,7 +679,7 @@ private final class PeerWalletOverlayComponent: Component {
+@@ -672,11 +728,11 @@ private final class PeerWalletOverlayComponent: Component {
+                         cornerRadius: 26.0
+                     ),
+                     content: AnyComponentWithIdentity(id: "send", component: AnyComponent(Text(
+-                        text: isOwnWallet ? environment.strings.Wallet_Transaction_OpenWallet : (showsWalletInfo ? environment.strings.Wallet_HowDoesItWork : environment.strings.Wallet_SendMoney),
++                        text: sendTitle,
                          font: Font.semibold(17.0),
                          color: buttonForegroundColor
                      ))),
 -                    isEnabled: isOwnWallet || showsWalletInfo || (component.context.walletContext != nil && state.card != nil),
-+                    isEnabled: isOwnWallet || showsWalletInfo || state.card != nil,
++                    isEnabled: isStars || isOwnWallet || showsWalletInfo || state.card != nil,
                      action: {
                          guard let controller = controller() as? PeerWalletScreen else { return }
                          if showsWalletInfo {
+@@ -718,11 +774,11 @@ public final class PeerWalletScreen: ViewControllerComponentContainer {
+     private var didAnimateIn = false
+     private var transitionSource: PeerWalletTransitionSource?
+ 
+-    public init(context: AccountContext, updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)? = nil, peer: EnginePeer, card: WalletCard?, sourceView: UIView? = nil, sendMoney: @escaping (PeerWalletScreen) -> Void) {
++    public init(context: AccountContext, updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)? = nil, peer: EnginePeer, card: WalletCard?, sourceView: UIView? = nil, currency: PeerWalletCurrency = .gram, sendMoney: @escaping (PeerWalletScreen) -> Void) {
+         self.transitionSource = PeerWalletTransitionSource(view: sourceView)
+         super.init(
+             context: context,
+-            component: PeerWalletOverlayComponent(context: context, peer: peer, card: card, sendMoney: sendMoney),
++            component: PeerWalletOverlayComponent(context: context, peer: peer, card: card, currency: currency, sendMoney: sendMoney),
+             navigationBarAppearance: .none,
+             statusBarStyle: .ignore,
+             theme: .default,
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift b/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift
+index bf9677d3..db6a380d 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift
++++ b/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift
+@@ -52,6 +52,14 @@ public final class WalletCardComponent: Component {
+     public let qrPressed: () -> Void
+     /// VoiceOver label of the card's QR button (it shows only a glyph).
+     public let qrAccessibilityLabel: String?
++    /// DeltaGram: the currency after the balance ("GRAM", or "STARS" on the Stars card).
++    public let currencyTitle: String
++    /// DeltaGram: the line under the balance in place of the fiat value (the Stars card's dollars).
++    public let secondaryTextOverride: String?
++    /// DeltaGram: the address line as given (a @username), not grouped by fours.
++    public let plainAddress: Bool
++    /// DeltaGram: a glyph drawn in place of the GRAM gem (the Stars card's star); nil keeps the gem.
++    public let currencyGlyph: String?
+ 
+     public init(
+         theme: PresentationTheme = defaultDarkPresentationTheme,
+@@ -64,8 +72,16 @@ public final class WalletCardComponent: Component {
+         isVisible: Bool,
+         cardPressed: (() -> Void)? = nil,
+         qrPressed: @escaping () -> Void,
+-        qrAccessibilityLabel: String? = nil
++        qrAccessibilityLabel: String? = nil,
++        currencyTitle: String = "GRAM",
++        secondaryTextOverride: String? = nil,
++        plainAddress: Bool = false,
++        currencyGlyph: String? = nil
+     ) {
++        self.currencyTitle = currencyTitle
++        self.secondaryTextOverride = secondaryTextOverride
++        self.plainAddress = plainAddress
++        self.currencyGlyph = currencyGlyph
+         self.theme = theme
+         self.balance = balance
+         self.fiatCurrency = fiatCurrency
+@@ -107,6 +123,9 @@ public final class WalletCardComponent: Component {
+         if lhs.qrAccessibilityLabel != rhs.qrAccessibilityLabel {
+             return false
+         }
++        if lhs.currencyTitle != rhs.currencyTitle || lhs.secondaryTextOverride != rhs.secondaryTextOverride || lhs.plainAddress != rhs.plainAddress || lhs.currencyGlyph != rhs.currencyGlyph {
++            return false
++        }
+         return true
+     }
+     
+@@ -145,7 +164,7 @@ public final class WalletCardComponent: Component {
+                 if let balance = component.balance {
+                     balanceText = formatTonAmountText(balance, dateTimeFormat: component.dateTimeFormat, maxDecimalPositions: 2)
+                 }
+-                var value = "\(balanceText) GRAM"
++                var value = "\(balanceText) \(component.currencyTitle)"
+                 if let balance = component.balance, let fiatRate = component.fiatRate {
+                     value += ", " + formatTonFiatValue(balance, divide: true, rate: fiatRate.unitsPerGram, currencySymbol: component.fiatCurrency.symbol, maxDecimalPositions: balance == 0 ? 0 : 2, dateTimeFormat: component.dateTimeFormat)
+                 }
+@@ -676,6 +695,7 @@ public final class WalletCardComponent: Component {
+ 
+         private let diamondClipView = WalletCardContentView()
+         private let gramDiamond = ComponentView<Empty>()
++        private let currencyGlyphLabel = UILabel()
+         private let integralBalance = ComponentView<Empty>()
+         private let fractionalBalance = ComponentView<Empty>()
+         private let currency = ComponentView<Empty>()
+@@ -938,7 +958,9 @@ public final class WalletCardComponent: Component {
+             }
+ 
+             let secondaryText: String
+-            if let balance = component.balance, let fiatRate = component.fiatRate {
++            if let secondaryTextOverride = component.secondaryTextOverride {
++                secondaryText = secondaryTextOverride
++            } else if let balance = component.balance, let fiatRate = component.fiatRate {
+                 secondaryText = formatTonFiatValue(
+                     balance,
+                     divide: true,
+@@ -1027,7 +1049,7 @@ public final class WalletCardComponent: Component {
+                     font: currencyFont,
+                     color: secondaryColor,
+                     items: [
+-                        AnimatedTextComponent.Item(id: "gramCurrency", content: .text("GRAM"))
++                        AnimatedTextComponent.Item(id: "gramCurrency", content: .text(component.currencyTitle))
+                     ],
+                     noDelay: true
+                 )),
+@@ -1198,7 +1220,7 @@ public final class WalletCardComponent: Component {
+                     }
+                     diamondView.onRefractionUpdated = { [weak self, weak diamondView] geometry in
+                         guard let self, let diamondView else { return }
+-                        guard let geometry, self.balanceTransitionFraction == 0.0,
++                        guard let geometry, self.balanceTransitionFraction == 0.0, !self.diamondClipView.isHidden,
+                               self.isScrollVisible, self.isAnimationVisible,
+                               UIApplication.shared.applicationState == .active else {
+                             self.backgroundView.updateLens(nil)
+@@ -1224,6 +1246,20 @@ public final class WalletCardComponent: Component {
+                 ))
+                 self.primaryBalanceContainerView.bringSubviewToFront(self.diamondClipView)
+             }
++            // DeltaGram: the Stars card draws its star where the GRAM card has the gem.
++            self.diamondClipView.isHidden = component.currencyGlyph != nil
++            if let glyph = component.currencyGlyph {
++                if self.currencyGlyphLabel.superview !== self.primaryBalanceContainerView {
++                    self.primaryBalanceContainerView.addSubview(self.currencyGlyphLabel)
++                }
++                self.currencyGlyphLabel.isHidden = false
++                self.currencyGlyphLabel.text = glyph
++                self.currencyGlyphLabel.textAlignment = .center
++                self.currencyGlyphLabel.font = UIFont.systemFont(ofSize: max(1.0, self.gramIconContentFrame.height * 0.82))
++                self.currencyGlyphLabel.frame = self.gramIconContentFrame.offsetBy(dx: 0.0, dy: 3.0 * balanceContentScale)
++            } else {
++                self.currencyGlyphLabel.isHidden = true
++            }
+ 
+             ComponentTransition.immediate.setBounds(
+                 view: self.secondaryBalanceContainerView,
+@@ -1278,13 +1314,13 @@ public final class WalletCardComponent: Component {
+                 )
+             }
+ 
+-            let addressText = formattedWalletAddress(component.address)
++            let addressText = component.plainAddress ? component.address : formattedWalletAddress(component.address).uppercased()
+ 
+             let _ = self.addressOutline.update(
+                 transition: transition,
+                 component: AnyComponent(MultilineTextComponent(
+                     text: .plain(NSAttributedString(
+-                        string: addressText.uppercased(),
++                        string: addressText,
+                         font: Font.monospace(11.0 * scale),
+                         textColor: UIColor(rgb: 0xffffff, alpha: 0.1)
+                     )),
+@@ -1298,7 +1334,7 @@ public final class WalletCardComponent: Component {
+                 transition: transition,
+                 component: AnyComponent(MultilineTextComponent(
+                     text: .plain(NSAttributedString(
+-                        string: addressText.uppercased(),
++                        string: addressText,
+                         font: Font.monospace(11.0 * scale),
+                         textColor: self.giftAddressColor
+                     )),
 diff --git a/submodules/TelegramUI/Resources/Animations/dg_frame_blue.json b/submodules/TelegramUI/Resources/Animations/dg_frame_blue.json
 new file mode 100644
 index 00000000..dd17ae35
