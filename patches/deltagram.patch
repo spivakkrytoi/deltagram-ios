@@ -26525,6 +26525,1062 @@ index 00000000..a9f7e9e4
 +        self.starsCard.update(context: context, card: card, holder: holder, size: size)
 +    }
 +}
+diff --git a/submodules/DeltaGramUI/Sources/DeltaGramEventController.swift b/submodules/DeltaGramUI/Sources/DeltaGramEventController.swift
+new file mode 100644
+index 00000000..d2c7f3a4
+--- /dev/null
++++ b/submodules/DeltaGramUI/Sources/DeltaGramEventController.swift
+@@ -0,0 +1,1050 @@
++import Foundation
++import UIKit
++import Display
++import TelegramCore
++import AccountContext
++
++// DeltaGram winter event (Android `DeltagramEventActivity`): the daily wheel of fortune, the December advent calendar,
++// a New Year countdown and the "snow in chats" switch. Prizes are rolled and paid by deltament (/api/event/*); the client
++// only animates the result.
++
++public enum DeltaGramEventSettings {
++    private static let snowKey = "deltagram_event_snow_chats"
++    private static let tabSnowKey = "deltagram_event_snow_tab"
++
++    public static var snowInChats: Bool {
++        get { return UserDefaults.standard.object(forKey: snowKey) as? Bool ?? false }
++        set {
++            UserDefaults.standard.set(newValue, forKey: snowKey)
++            NotificationCenter.default.post(name: DeltaGramEventSettings.didChange, object: nil)
++        }
++    }
++
++    public static var snowInTab: Bool {
++        get { return UserDefaults.standard.object(forKey: tabSnowKey) as? Bool ?? true }
++        set {
++            UserDefaults.standard.set(newValue, forKey: tabSnowKey)
++            NotificationCenter.default.post(name: DeltaGramEventSettings.didChange, object: nil)
++        }
++    }
++
++    public static let didChange = Notification.Name("DeltaGramEventSettingsDidChange")
++
++    /// 2027-01-01 00:00 Moscow time.
++    public static let newYear = Date(timeIntervalSince1970: 1798750800)
++}
++
++struct DeltaGramEventSlot {
++    var id: Int
++    var kind: String
++    var amount: Int64
++    var label: String
++}
++
++struct DeltaGramEventDay {
++    var day: Int
++    var kind: String
++    var label: String
++    var state: String
++}
++
++struct DeltaGramEventPrize {
++    var slot: Int
++    var kind: String
++    var amount: Int64
++    var label: String
++    var note: String
++
++    init(_ json: [String: Any]) {
++        self.slot = (json["slot"] as? NSNumber)?.intValue ?? -1
++        self.kind = json["kind"] as? String ?? ""
++        self.amount = (json["amount"] as? NSNumber)?.int64Value ?? 0
++        self.label = json["label"] as? String ?? ""
++        self.note = json["note"] as? String ?? ""
++    }
++
++    var details: String {
++        if self.kind == "frame" {
++            if self.note == "frame_owned_200_stars" {
++                return "Обводка уже есть, поэтому начислили 200 ★"
++            }
++            return "Обводка добавлена: Настройки → Обводки"
++        } else if self.kind == "gram" {
++            return "\(self.label) зачислено на карту DeltaGram"
++        }
++        return "\(self.label) зачислено на баланс звёзд"
++    }
++}
++
++struct DeltaGramEventState {
++    var active = false
++    var canSpin = false
++    var nextSpinAt: Double = 0
++    var lastPrize: DeltaGramEventPrize?
++    var wheel: [DeltaGramEventSlot] = []
++    var advent: [DeltaGramEventDay] = []
++    var adventCount = 0
++    var adventNeed = 20
++
++    init() {
++    }
++
++    init(_ json: [String: Any]) {
++        self.active = json["active"] as? Bool ?? false
++        self.canSpin = json["can_spin"] as? Bool ?? false
++        self.nextSpinAt = (json["next_spin_at"] as? NSNumber)?.doubleValue ?? 0
++        if let last = json["last_prize"] as? [String: Any] {
++            self.lastPrize = DeltaGramEventPrize(last)
++        }
++        for item in (json["wheel"] as? [[String: Any]]) ?? [] {
++            self.wheel.append(DeltaGramEventSlot(
++                id: (item["id"] as? NSNumber)?.intValue ?? 0,
++                kind: item["kind"] as? String ?? "",
++                amount: (item["amount"] as? NSNumber)?.int64Value ?? 0,
++                label: item["label"] as? String ?? ""
++            ))
++        }
++        for item in (json["advent"] as? [[String: Any]]) ?? [] {
++            self.advent.append(DeltaGramEventDay(
++                day: (item["day"] as? NSNumber)?.intValue ?? 0,
++                kind: item["kind"] as? String ?? "",
++                label: item["label"] as? String ?? "",
++                state: item["state"] as? String ?? "locked"
++            ))
++        }
++        self.adventCount = (json["advent_count"] as? NSNumber)?.intValue ?? 0
++        self.adventNeed = (json["advent_need"] as? NSNumber)?.intValue ?? 20
++    }
++}
++
++private let eventBackgroundTop = UIColor(red: 0x0B / 255.0, green: 0x1A / 255.0, blue: 0x3A / 255.0, alpha: 1.0)
++private let eventBackgroundBottom = UIColor(red: 0x13 / 255.0, green: 0x2E / 255.0, blue: 0x5E / 255.0, alpha: 1.0)
++private let eventGold = UIColor(red: 0xF5 / 255.0, green: 0xC4 / 255.0, blue: 0x51 / 255.0, alpha: 1.0)
++private let eventIce = UIColor(red: 0x8F / 255.0, green: 0xD3 / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
++private let eventDim = UIColor(red: 0xD6 / 255.0, green: 0xE6 / 255.0, blue: 0xFF / 255.0, alpha: 0.7)
++
++// MARK: - Snow
++
++/// Falling snow made with `CAEmitterLayer`; never takes touches.
++public final class DeltaGramSnowView: UIView {
++    private let emitter = CAEmitterLayer()
++
++    public init(density: Float = 1.0, color: UIColor = UIColor(white: 1.0, alpha: 0.9)) {
++        super.init(frame: .zero)
++        self.isUserInteractionEnabled = false
++        self.backgroundColor = .clear
++
++        self.emitter.emitterShape = .line
++        self.emitter.emitterMode = .outline
++        self.emitter.renderMode = .unordered
++
++        let dot = DeltaGramSnowView.dotImage(color: color)
++        let crystal = DeltaGramSnowView.crystalImage(color: color)
++
++        let small = CAEmitterCell()
++        small.contents = dot.cgImage
++        small.birthRate = 7.0 * density
++        small.lifetime = 22.0
++        small.velocity = 26.0
++        small.velocityRange = 14.0
++        small.yAcceleration = 4.0
++        small.xAcceleration = 1.0
++        small.emissionLongitude = .pi
++        small.emissionRange = .pi / 8.0
++        small.scale = 0.5
++        small.scaleRange = 0.35
++        small.alphaRange = 0.4
++
++        let flake = CAEmitterCell()
++        flake.contents = crystal.cgImage
++        flake.birthRate = 1.6 * density
++        flake.lifetime = 24.0
++        flake.velocity = 22.0
++        flake.velocityRange = 10.0
++        flake.yAcceleration = 3.0
++        flake.emissionLongitude = .pi
++        flake.emissionRange = .pi / 10.0
++        flake.spin = 0.4
++        flake.spinRange = 1.0
++        flake.scale = 0.45
++        flake.scaleRange = 0.25
++        flake.alphaRange = 0.35
++
++        self.emitter.emitterCells = [small, flake]
++        self.layer.addSublayer(self.emitter)
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    public override func layoutSubviews() {
++        super.layoutSubviews()
++        self.emitter.frame = self.bounds
++        self.emitter.emitterPosition = CGPoint(x: self.bounds.midX, y: -12.0)
++        self.emitter.emitterSize = CGSize(width: self.bounds.width * 1.2, height: 1.0)
++        if self.emitter.beginTime == 0.0 {
++            // Prefill so the screen is not empty on open.
++            self.emitter.beginTime = CACurrentMediaTime() - 12.0
++        }
++    }
++
++    private static func dotImage(color: UIColor) -> UIImage {
++        let size = CGSize(width: 12.0, height: 12.0)
++        return UIGraphicsImageRenderer(size: size).image { context in
++            color.setFill()
++            context.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
++        }
++    }
++
++    private static func crystalImage(color: UIColor) -> UIImage {
++        let size = CGSize(width: 28.0, height: 28.0)
++        return UIGraphicsImageRenderer(size: size).image { context in
++            let c = context.cgContext
++            c.setStrokeColor(color.cgColor)
++            c.setLineWidth(2.0)
++            c.setLineCap(.round)
++            DeltaGramEventDrawing.snowflake(in: c, center: CGPoint(x: 14.0, y: 14.0), radius: 12.0)
++        }
++    }
++}
++
++enum DeltaGramEventDrawing {
++    static func snowflake(in c: CGContext, center: CGPoint, radius r: CGFloat) {
++        for k in 0 ..< 6 {
++            let a = CGFloat(k) * .pi / 3.0
++            c.move(to: center)
++            c.addLine(to: CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r))
++            let m = CGPoint(x: center.x + cos(a) * r * 0.6, y: center.y + sin(a) * r * 0.6)
++            for d in [CGFloat(0.6), CGFloat(-0.6)] {
++                c.move(to: m)
++                c.addLine(to: CGPoint(x: m.x + cos(a + d) * r * 0.35, y: m.y + sin(a + d) * r * 0.35))
++            }
++        }
++        c.strokePath()
++    }
++}
++
++// MARK: - Wheel
++
++final class DeltaGramWheelView: UIView {
++    var slots: [DeltaGramEventSlot] = [] {
++        didSet {
++            self.setNeedsDisplay()
++        }
++    }
++    private(set) var angle: CGFloat = 0.0
++    private(set) var isSpinning = false
++    private var displayLink: CADisplayLink?
++    private var spinStart: CFTimeInterval = 0.0
++    private var spinFrom: CGFloat = 0.0
++    private var spinTo: CGFloat = 0.0
++    private let spinDuration: CFTimeInterval = 5.6
++    private var spinCompletion: (() -> Void)?
++    private var lastTickSegment = -1
++    private let haptic = UISelectionFeedbackGenerator()
++    private var blinkTimer: Timer?
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        self.backgroundColor = .clear
++        self.isOpaque = false
++        self.contentMode = .redraw
++        self.blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.38, repeats: true, block: { [weak self] _ in
++            self?.setNeedsDisplay()
++        })
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    deinit {
++        self.blinkTimer?.invalidate()
++        self.displayLink?.invalidate()
++    }
++
++    func spin(toSlotId slotId: Int, completion: @escaping () -> Void) {
++        let n = self.slots.count
++        guard n > 0 else {
++            completion()
++            return
++        }
++        let index = self.slots.firstIndex(where: { $0.id == slotId }) ?? 0
++        let seg = 360.0 / CGFloat(n)
++        let jitter = (CGFloat.random(in: 0.0 ..< 1.0) - 0.5) * seg * 0.6
++        let wheelAngle = CGFloat(index) * seg + seg / 2.0 + jitter
++        let base = self.angle - self.angle.truncatingRemainder(dividingBy: 360.0)
++        var rest = (360.0 - wheelAngle).truncatingRemainder(dividingBy: 360.0)
++        if rest < 0.0 {
++            rest += 360.0
++        }
++        self.spinFrom = self.angle
++        self.spinTo = base + 360.0 * 7.0 + rest
++        self.spinStart = CACurrentMediaTime()
++        self.spinCompletion = completion
++        self.isSpinning = true
++        self.haptic.prepare()
++        let link = CADisplayLink(target: DeltaGramWeakTarget(self), selector: #selector(DeltaGramWeakTarget.tick))
++        link.add(to: .main, forMode: .common)
++        self.displayLink = link
++    }
++
++    fileprivate func step() {
++        let t = min(1.0, (CACurrentMediaTime() - self.spinStart) / self.spinDuration)
++        let eased = 1.0 - pow(1.0 - t, 5.0)
++        self.angle = self.spinFrom + (self.spinTo - self.spinFrom) * CGFloat(eased)
++        let n = max(1, self.slots.count)
++        let seg = 360.0 / CGFloat(n)
++        var normalized = (360.0 - self.angle.truncatingRemainder(dividingBy: 360.0)).truncatingRemainder(dividingBy: 360.0)
++        if normalized < 0.0 {
++            normalized += 360.0
++        }
++        let segment = Int(normalized / seg)
++        if segment != self.lastTickSegment {
++            self.lastTickSegment = segment
++            self.haptic.selectionChanged()
++        }
++        self.setNeedsDisplay()
++        if t >= 1.0 {
++            self.displayLink?.invalidate()
++            self.displayLink = nil
++            self.isSpinning = false
++            let completion = self.spinCompletion
++            self.spinCompletion = nil
++            completion?()
++        }
++    }
++
++    override func draw(_ rect: CGRect) {
++        guard let c = UIGraphicsGetCurrentContext() else {
++            return
++        }
++        let w = self.bounds.width
++        let h = self.bounds.height
++        let r = min(w, h) / 2.0 - 18.0
++        let center = CGPoint(x: w / 2.0, y: h / 2.0 + 6.0)
++
++        // Glow.
++        let glowColors = [UIColor(red: 0.47, green: 0.78, blue: 1.0, alpha: 0.33).cgColor, UIColor(red: 0.47, green: 0.78, blue: 1.0, alpha: 0.0).cgColor] as CFArray
++        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: glowColors, locations: [0.0, 1.0]) {
++            c.drawRadialGradient(gradient, startCenter: center, startRadius: 0.0, endCenter: center, endRadius: r * 1.25, options: [])
++        }
++
++        let n = self.slots.isEmpty ? 8 : self.slots.count
++        let seg = 2.0 * CGFloat.pi / CGFloat(n)
++        let rotation = self.angle * .pi / 180.0
++
++        c.saveGState()
++        c.translateBy(x: center.x, y: center.y)
++        c.rotate(by: rotation)
++        for i in 0 ..< n {
++            let slot: DeltaGramEventSlot? = self.slots.isEmpty ? nil : self.slots[i]
++            let kind = slot?.kind ?? (i % 2 == 0 ? "stars" : "gram")
++            let start = -CGFloat.pi / 2.0 + CGFloat(i) * seg
++            let path = UIBezierPath()
++            path.move(to: .zero)
++            path.addArc(withCenter: .zero, radius: r, startAngle: start, endAngle: start + seg, clockwise: true)
++            path.close()
++            if kind == "frame" {
++                c.saveGState()
++                path.addClip()
++                let chrome = [UIColor(white: 0.96, alpha: 1.0).cgColor, UIColor(red: 0.56, green: 0.60, blue: 0.65, alpha: 1.0).cgColor, UIColor.white.cgColor, UIColor(red: 0.43, green: 0.48, blue: 0.53, alpha: 1.0).cgColor] as CFArray
++                if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: chrome, locations: [0.0, 0.35, 0.65, 1.0]) {
++                    c.drawLinearGradient(gradient, start: CGPoint(x: -r, y: -r), end: CGPoint(x: r, y: r), options: [])
++                }
++                c.restoreGState()
++            } else {
++                let color: UIColor
++                if kind == "gram" {
++                    color = i % 2 == 0 ? UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0) : UIColor(red: 0x1D / 255.0, green: 0x4E / 255.0, blue: 0xD8 / 255.0, alpha: 1.0)
++                } else {
++                    color = i % 4 == 0 ? UIColor(red: 0.91, green: 0.96, blue: 1.0, alpha: 1.0) : (i % 4 == 2 ? UIColor(red: 0.81, green: 0.91, blue: 1.0, alpha: 1.0) : UIColor(red: 0.86, green: 0.93, blue: 1.0, alpha: 1.0))
++                }
++                color.setFill()
++                path.fill()
++            }
++            UIColor(white: 1.0, alpha: 0.45).setStroke()
++            path.lineWidth = 1.5
++            path.stroke()
++
++            if let slot {
++                c.saveGState()
++                c.rotate(by: start + seg / 2.0 + .pi / 2.0)
++                let dark = slot.kind != "gram"
++                let main: String
++                let sub: String
++                if slot.kind == "frame" {
++                    main = "Chrome"
++                    sub = "обводка"
++                } else if slot.kind == "gram" {
++                    main = slot.label.replacingOccurrences(of: " GRAM", with: "")
++                    sub = "GRAM"
++                } else {
++                    main = "\(slot.amount)"
++                    sub = "★"
++                }
++                let mainColor = dark ? eventBackgroundTop : UIColor.white
++                let subColor: UIColor = dark ? (slot.kind == "frame" ? UIColor(red: 0.2, green: 0.25, blue: 0.3, alpha: 1.0) : UIColor(red: 0.85, green: 0.64, blue: 0.11, alpha: 1.0)) : UIColor(white: 1.0, alpha: 0.8)
++                let mainAttributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: main.count > 4 ? 14.0 : 18.0, weight: .bold), .foregroundColor: mainColor]
++                let subAttributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 11.0, weight: .semibold), .foregroundColor: subColor]
++                let mainSize = (main as NSString).size(withAttributes: mainAttributes)
++                let subSize = (sub as NSString).size(withAttributes: subAttributes)
++                let y = -r * 0.72
++                (main as NSString).draw(at: CGPoint(x: -mainSize.width / 2.0, y: y - mainSize.height / 2.0), withAttributes: mainAttributes)
++                (sub as NSString).draw(at: CGPoint(x: -subSize.width / 2.0, y: y + mainSize.height / 2.0 - 2.0), withAttributes: subAttributes)
++                c.restoreGState()
++            }
++        }
++        // Hub with a snowflake.
++        UIColor.white.setFill()
++        c.fillEllipse(in: CGRect(x: -r * 0.17, y: -r * 0.17, width: r * 0.34, height: r * 0.34))
++        c.setStrokeColor(eventIce.cgColor)
++        c.setLineWidth(2.2)
++        c.setLineCap(.round)
++        DeltaGramEventDrawing.snowflake(in: c, center: .zero, radius: r * 0.11)
++        c.restoreGState()
++
++        // Rim with lights.
++        c.setStrokeColor(UIColor(red: 0x0E / 255.0, green: 0x25 / 255.0, blue: 0x50 / 255.0, alpha: 1.0).cgColor)
++        c.setLineWidth(12.0)
++        c.strokeEllipse(in: CGRect(x: center.x - r - 5.0, y: center.y - r - 5.0, width: 2.0 * (r + 5.0), height: 2.0 * (r + 5.0)))
++        c.setStrokeColor(eventGold.cgColor)
++        c.setLineWidth(2.0)
++        c.strokeEllipse(in: CGRect(x: center.x - r - 11.0, y: center.y - r - 11.0, width: 2.0 * (r + 11.0), height: 2.0 * (r + 11.0)))
++        c.strokeEllipse(in: CGRect(x: center.x - r + 1.0, y: center.y - r + 1.0, width: 2.0 * (r - 1.0), height: 2.0 * (r - 1.0)))
++        let now = Int(CACurrentMediaTime() * 1000.0)
++        for i in 0 ..< 20 {
++            let a = CGFloat(i) * .pi / 10.0
++            let on = self.isSpinning ? ((now / 90 + i) % 3 != 0) : ((now / 380 + i) % 2 == 0)
++            let color: UIColor = on ? (i % 2 == 0 ? UIColor(red: 1.0, green: 0.91, blue: 0.66, alpha: 1.0) : UIColor(red: 0.74, green: 0.9, blue: 1.0, alpha: 1.0)) : UIColor(white: 1.0, alpha: 0.4)
++            color.setFill()
++            let br: CGFloat = on ? 3.2 : 2.4
++            let p = CGPoint(x: center.x + cos(a) * (r + 5.0), y: center.y + sin(a) * (r + 5.0))
++            c.fillEllipse(in: CGRect(x: p.x - br, y: p.y - br, width: br * 2.0, height: br * 2.0))
++        }
++
++        // Pointer.
++        let py = center.y - r - 8.0
++        let pointer = UIBezierPath()
++        pointer.move(to: CGPoint(x: center.x - 13.0, y: py - 12.0))
++        pointer.addLine(to: CGPoint(x: center.x + 13.0, y: py - 12.0))
++        pointer.addLine(to: CGPoint(x: center.x, y: py + 16.0))
++        pointer.close()
++        UIColor(red: 0xE5 / 255.0, green: 0x32 / 255.0, blue: 0x3F / 255.0, alpha: 1.0).setFill()
++        pointer.fill()
++        UIColor.white.setStroke()
++        pointer.lineWidth = 2.0
++        pointer.stroke()
++    }
++}
++
++private final class DeltaGramWeakTarget: NSObject {
++    weak var wheel: DeltaGramWheelView?
++
++    init(_ wheel: DeltaGramWheelView) {
++        self.wheel = wheel
++    }
++
++    @objc func tick() {
++        self.wheel?.step()
++    }
++}
++
++// MARK: - Advent calendar
++
++final class DeltaGramAdventView: UIView {
++    static let columns = 6
++    static let gap: CGFloat = 8.0
++
++    var days: [DeltaGramEventDay] = [] {
++        didSet {
++            self.setNeedsDisplay()
++        }
++    }
++    var onTap: ((DeltaGramEventDay) -> Void)?
++    private var pulseTimer: Timer?
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        self.backgroundColor = .clear
++        self.isOpaque = false
++        self.contentMode = .redraw
++        self.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.tapped(_:))))
++        self.pulseTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true, block: { [weak self] _ in
++            guard let self, self.days.contains(where: { $0.state == "open" }) else {
++                return
++            }
++            self.setNeedsDisplay()
++        })
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    deinit {
++        self.pulseTimer?.invalidate()
++    }
++
++    static func height(forWidth width: CGFloat) -> CGFloat {
++        let cell = (width - gap * CGFloat(columns - 1)) / CGFloat(columns)
++        let rows = (31 + columns - 1) / columns
++        return CGFloat(rows) * cell + CGFloat(rows - 1) * gap
++    }
++
++    private var cell: CGFloat {
++        return (self.bounds.width - DeltaGramAdventView.gap * CGFloat(DeltaGramAdventView.columns - 1)) / CGFloat(DeltaGramAdventView.columns)
++    }
++
++    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
++        let point = recognizer.location(in: self)
++        let step = self.cell + DeltaGramAdventView.gap
++        let col = Int(point.x / step)
++        let row = Int(point.y / step)
++        guard col >= 0, col < DeltaGramAdventView.columns, row >= 0 else {
++            return
++        }
++        let index = row * DeltaGramAdventView.columns + col
++        guard index < self.days.count else {
++            return
++        }
++        self.onTap?(self.days[index])
++    }
++
++    override func draw(_ rect: CGRect) {
++        guard let c = UIGraphicsGetCurrentContext() else {
++            return
++        }
++        let cell = self.cell
++        let gap = DeltaGramAdventView.gap
++        let pulse = 0.5 + 0.5 * sin(CACurrentMediaTime() * 3.3)
++        for i in 0 ..< 31 {
++            let col = i % DeltaGramAdventView.columns
++            let row = i / DeltaGramAdventView.columns
++            let frame = CGRect(x: CGFloat(col) * (cell + gap), y: CGFloat(row) * (cell + gap), width: cell, height: cell)
++            let day = i + 1
++            let state = i < self.days.count ? self.days[i].state : "locked"
++            let special = day == 31 || day == 24 || day == 25
++            let path = UIBezierPath(roundedRect: frame, cornerRadius: 12.0)
++            switch state {
++            case "claimed":
++                UIColor(white: 1.0, alpha: 0.15).setFill()
++                path.fill()
++            case "open":
++                c.saveGState()
++                path.addClip()
++                let colors = [UIColor(red: 1.0, green: 0.88, blue: 0.54, alpha: 1.0).cgColor, UIColor(red: 0.91, green: 0.65, blue: 0.23, alpha: 1.0).cgColor] as CFArray
++                if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0]) {
++                    c.drawLinearGradient(gradient, start: frame.origin, end: CGPoint(x: frame.maxX, y: frame.maxY), options: [])
++                }
++                c.restoreGState()
++                UIColor(white: 1.0, alpha: 0.4 + 0.6 * pulse).setStroke()
++                path.lineWidth = 1.5
++                path.stroke()
++            case "missed_open":
++                UIColor(red: 0.36, green: 0.66, blue: 1.0, alpha: 0.3).setFill()
++                path.fill()
++                eventIce.withAlphaComponent(0.6).setStroke()
++                path.lineWidth = 1.5
++                path.stroke()
++            default:
++                (special ? eventGold.withAlphaComponent(0.2) : UIColor(white: 1.0, alpha: 0.08)).setFill()
++                path.fill()
++                if special {
++                    eventGold.withAlphaComponent(0.4).setStroke()
++                    path.lineWidth = 1.5
++                    path.stroke()
++                }
++            }
++            let numberColor: UIColor = state == "open" ? UIColor(red: 0.23, green: 0.13, blue: 0.0, alpha: 1.0) : (state == "locked" ? UIColor(white: 1.0, alpha: 0.5) : .white)
++            let numberAttributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: cell * 0.32, weight: .bold), .foregroundColor: numberColor]
++            let number = "\(day)" as NSString
++            let numberSize = number.size(withAttributes: numberAttributes)
++            number.draw(at: CGPoint(x: frame.midX - numberSize.width / 2.0, y: frame.midY - numberSize.height * 0.78), withAttributes: numberAttributes)
++            let sub: String
++            let subColor: UIColor
++            switch state {
++            case "claimed":
++                sub = "✓"
++                subColor = UIColor(red: 0.49, green: 0.89, blue: 0.55, alpha: 1.0)
++            case "open":
++                sub = "открыть"
++                subColor = UIColor(red: 0.23, green: 0.13, blue: 0.0, alpha: 1.0)
++            case "missed_open":
++                sub = "догнать"
++                subColor = eventIce
++            default:
++                sub = day == 31 ? "🎁" : (special ? "✨" : "❄")
++                subColor = UIColor(white: 1.0, alpha: 0.6)
++            }
++            let subAttributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: cell * 0.16, weight: .semibold), .foregroundColor: subColor]
++            let subString = sub as NSString
++            let subSize = subString.size(withAttributes: subAttributes)
++            subString.draw(at: CGPoint(x: frame.midX - subSize.width / 2.0, y: frame.midY + cell * 0.12), withAttributes: subAttributes)
++        }
++    }
++}
++
++// MARK: - Content
++
++/// The whole event screen as a plain view, hosted by the tab and by the modal controller.
++final class DeltaGramEventView: UIView {
++    private let context: AccountContext
++    weak var hostController: UIViewController?
++
++    private let gradient = CAGradientLayer()
++    private let snow = DeltaGramSnowView(density: 1.2)
++    let scrollView = UIScrollView()
++    private let stack = UIStackView()
++    private let countdownLabel = UILabel()
++    private let wheel = DeltaGramWheelView()
++    private let spinButton = UIButton(type: .system)
++    private let wheelHint = UILabel()
++    private let adventProgress = UILabel()
++    private let advent = DeltaGramAdventView()
++    private var adventHeight: NSLayoutConstraint?
++    private let snowChatsSwitch = UISwitch()
++    private let snowTabSwitch = UISwitch()
++
++    private var state: DeltaGramEventState?
++    private var busy = false
++    private var ticker: Timer?
++
++    var contentInsets: UIEdgeInsets = .zero {
++        didSet {
++            self.scrollView.contentInset = self.contentInsets
++            self.scrollView.scrollIndicatorInsets = self.contentInsets
++        }
++    }
++
++    init(context: AccountContext) {
++        self.context = context
++        super.init(frame: .zero)
++
++        self.gradient.colors = [eventBackgroundTop.cgColor, eventBackgroundBottom.cgColor]
++        self.layer.addSublayer(self.gradient)
++        self.addSubview(self.snow)
++        self.snow.isHidden = !DeltaGramEventSettings.snowInTab
++
++        self.scrollView.alwaysBounceVertical = true
++        self.scrollView.contentInsetAdjustmentBehavior = .never
++        self.addSubview(self.scrollView)
++
++        self.stack.axis = .vertical
++        self.stack.spacing = 14.0
++        self.stack.translatesAutoresizingMaskIntoConstraints = false
++        self.scrollView.addSubview(self.stack)
++        NSLayoutConstraint.activate([
++            self.stack.topAnchor.constraint(equalTo: self.scrollView.contentLayoutGuide.topAnchor, constant: 8.0),
++            self.stack.bottomAnchor.constraint(equalTo: self.scrollView.contentLayoutGuide.bottomAnchor, constant: -24.0),
++            self.stack.leadingAnchor.constraint(equalTo: self.scrollView.frameLayoutGuide.leadingAnchor, constant: 14.0),
++            self.stack.trailingAnchor.constraint(equalTo: self.scrollView.frameLayoutGuide.trailingAnchor, constant: -14.0),
++        ])
++
++        let title = DeltaGramEventView.label("С наступающим 2027!", size: 26.0, weight: .bold, color: .white)
++        title.textAlignment = .center
++        self.stack.addArrangedSubview(title)
++        self.countdownLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 15.0, weight: .medium)
++        self.countdownLabel.textColor = eventIce
++        self.countdownLabel.textAlignment = .center
++        self.stack.addArrangedSubview(self.countdownLabel)
++
++        // Wheel card.
++        let wheelCard = DeltaGramEventView.card()
++        wheelCard.addArrangedSubview(DeltaGramEventView.label("Колесо фортуны", size: 19.0, weight: .bold, color: .white))
++        wheelCard.addArrangedSubview(DeltaGramEventView.label("Одна прокрутка в день: звёзды, GRAM или редкая обводка Liquid Chrome", size: 14.0, weight: .regular, color: eventDim))
++        self.wheel.heightAnchor.constraint(equalToConstant: 320.0).isActive = true
++        wheelCard.addArrangedSubview(self.wheel)
++        self.spinButton.setTitle("Загрузка…", for: .normal)
++        self.spinButton.setTitleColor(eventBackgroundTop, for: .normal)
++        self.spinButton.titleLabel?.font = UIFont.systemFont(ofSize: 16.0, weight: .bold)
++        self.spinButton.backgroundColor = eventGold
++        self.spinButton.layer.cornerRadius = 14.0
++        self.spinButton.heightAnchor.constraint(equalToConstant: 50.0).isActive = true
++        self.spinButton.addTarget(self, action: #selector(self.spinPressed), for: .touchUpInside)
++        wheelCard.addArrangedSubview(self.spinButton)
++        self.wheelHint.font = UIFont.systemFont(ofSize: 13.0)
++        self.wheelHint.textColor = eventDim
++        self.wheelHint.textAlignment = .center
++        self.wheelHint.numberOfLines = 0
++        wheelCard.addArrangedSubview(self.wheelHint)
++        self.stack.addArrangedSubview(wheelCard.superview!)
++
++        // Advent card.
++        let adventCard = DeltaGramEventView.card()
++        adventCard.addArrangedSubview(DeltaGramEventView.label("Адвент-календарь", size: 19.0, weight: .bold, color: .white))
++        self.adventProgress.font = UIFont.systemFont(ofSize: 14.0)
++        self.adventProgress.textColor = eventDim
++        self.adventProgress.numberOfLines = 0
++        adventCard.addArrangedSubview(self.adventProgress)
++        let adventHeight = self.advent.heightAnchor.constraint(equalToConstant: 300.0)
++        adventHeight.isActive = true
++        self.adventHeight = adventHeight
++        self.advent.onTap = { [weak self] day in
++            self?.claim(day)
++        }
++        adventCard.addArrangedSubview(self.advent)
++        self.stack.addArrangedSubview(adventCard.superview!)
++
++        // Switches.
++        let prefsCard = DeltaGramEventView.card()
++        prefsCard.addArrangedSubview(DeltaGramEventView.label("Зимнее оформление", size: 19.0, weight: .bold, color: .white))
++        self.snowChatsSwitch.isOn = DeltaGramEventSettings.snowInChats
++        self.snowChatsSwitch.onTintColor = eventIce
++        self.snowChatsSwitch.addTarget(self, action: #selector(self.snowChatsChanged), for: .valueChanged)
++        prefsCard.addArrangedSubview(DeltaGramEventView.switchRow(title: "Снег в чатах", subtitle: "Снежинки падают поверх переписки", control: self.snowChatsSwitch))
++        self.snowTabSwitch.isOn = DeltaGramEventSettings.snowInTab
++        self.snowTabSwitch.onTintColor = eventIce
++        self.snowTabSwitch.addTarget(self, action: #selector(self.snowTabChanged), for: .valueChanged)
++        prefsCard.addArrangedSubview(DeltaGramEventView.switchRow(title: "Снег на этой вкладке", subtitle: "Можно выключить, если мешает", control: self.snowTabSwitch))
++        self.stack.addArrangedSubview(prefsCard.superview!)
++
++        let rules = DeltaGramEventView.label("Призы выдаёт сервер, результат честный и не зависит от анимации. Ивент идёт до 15 января. Открой 20 окошек адвента, чтобы 31 декабря забрать обводку Holographic.", size: 12.0, weight: .regular, color: eventDim)
++        rules.textAlignment = .center
++        self.stack.addArrangedSubview(rules)
++
++        self.ticker = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true, block: { [weak self] _ in
++            self?.tick()
++        })
++        self.tick()
++        self.load()
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    deinit {
++        self.ticker?.invalidate()
++    }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        self.gradient.frame = self.bounds
++        CATransaction.commit()
++        self.snow.frame = self.bounds
++        self.scrollView.frame = self.bounds
++        let adventWidth = self.bounds.width - 28.0 - 32.0
++        if adventWidth > 0.0 {
++            self.adventHeight?.constant = DeltaGramAdventView.height(forWidth: adventWidth)
++        }
++    }
++
++    private static func label(_ text: String, size: CGFloat, weight: UIFont.Weight, color: UIColor) -> UILabel {
++        let label = UILabel()
++        label.text = text
++        label.font = UIFont.systemFont(ofSize: size, weight: weight)
++        label.textColor = color
++        label.numberOfLines = 0
++        return label
++    }
++
++    /// A rounded translucent card; returns its inner vertical stack (`superview` is the card).
++    private static func card() -> UIStackView {
++        let card = UIView()
++        card.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
++        card.layer.cornerRadius = 22.0
++        card.layer.borderWidth = 1.0
++        card.layer.borderColor = UIColor(white: 1.0, alpha: 0.2).cgColor
++        let inner = UIStackView()
++        inner.axis = .vertical
++        inner.spacing = 8.0
++        inner.translatesAutoresizingMaskIntoConstraints = false
++        card.addSubview(inner)
++        NSLayoutConstraint.activate([
++            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 16.0),
++            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16.0),
++            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16.0),
++            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16.0),
++        ])
++        return inner
++    }
++
++    private static func switchRow(title: String, subtitle: String, control: UISwitch) -> UIView {
++        let texts = UIStackView(arrangedSubviews: [
++            DeltaGramEventView.label(title, size: 16.0, weight: .regular, color: .white),
++            DeltaGramEventView.label(subtitle, size: 13.0, weight: .regular, color: eventDim),
++        ])
++        texts.axis = .vertical
++        texts.spacing = 2.0
++        let row = UIStackView(arrangedSubviews: [texts, control])
++        row.axis = .horizontal
++        row.alignment = .center
++        row.spacing = 12.0
++        return row
++    }
++
++    // MARK: Data
++
++    func load() {
++        DeltaGramAPI.request(account: self.context.account, method: "GET", path: "/api/event/state", body: nil, contentType: nil, completion: { [weak self] json, error in
++            guard let self else {
++                return
++            }
++            if let json {
++                self.apply(DeltaGramEventState(json))
++            } else {
++                self.spinButton.setTitle("Повторить", for: .normal)
++                self.wheelHint.text = error ?? "Сервер недоступен"
++            }
++        })
++    }
++
++    private func apply(_ state: DeltaGramEventState) {
++        self.state = state
++        self.wheel.slots = state.wheel
++        self.advent.days = state.advent
++        let left = max(0, state.adventNeed - state.adventCount)
++        self.adventProgress.text = "Открыто \(state.adventCount) из 31 · " + (left == 0 ? "обводка Holographic доступна 31 декабря" : "ещё \(left) до обводки Holographic")
++        self.updateButton()
++    }
++
++    private func tick() {
++        let left = DeltaGramEventSettings.newYear.timeIntervalSinceNow
++        if left > 0 {
++            let s = Int(left)
++            self.countdownLabel.text = String(format: "До Нового года: %d д %02d:%02d:%02d", s / 86400, (s / 3600) % 24, (s / 60) % 60, s % 60)
++        } else {
++            self.countdownLabel.text = "С Новым 2027 годом! 🎆"
++        }
++        self.updateButton()
++    }
++
++    private func updateButton() {
++        guard var state = self.state, !self.wheel.isSpinning, !self.busy else {
++            return
++        }
++        let nowMs = Date().timeIntervalSince1970 * 1000.0
++        if !state.canSpin && state.active && state.nextSpinAt > 0 && nowMs >= state.nextSpinAt {
++            state.canSpin = true
++            self.state = state
++        }
++        if !state.active {
++            self.spinButton.setTitle("Ивент завершён", for: .normal)
++            self.spinButton.alpha = 0.5
++            self.wheelHint.text = nil
++        } else if state.canSpin {
++            self.spinButton.setTitle("Крутить колесо", for: .normal)
++            self.spinButton.alpha = 1.0
++            self.wheelHint.text = state.lastPrize.flatMap { "В прошлый раз выпало: \($0.label)" } ?? "Удачи!"
++        } else {
++            let left = Int(max(0.0, state.nextSpinAt - nowMs) / 1000.0)
++            self.spinButton.setTitle(String(format: "Следующая прокрутка через %02d:%02d:%02d", left / 3600, (left / 60) % 60, left % 60), for: .normal)
++            self.spinButton.alpha = 0.6
++            self.wheelHint.text = state.lastPrize.flatMap { "Сегодня выпало: \($0.label)" }
++        }
++    }
++
++    @objc private func spinPressed() {
++        guard let state = self.state else {
++            self.load()
++            return
++        }
++        if self.busy || self.wheel.isSpinning {
++            return
++        }
++        if !state.canSpin {
++            DeltaGramPresentation.alert(title: nil, message: "Колесо уже крутили сегодня. Возвращайся завтра!", from: self.hostController)
++            return
++        }
++        self.busy = true
++        self.spinButton.setTitle("Крутим…", for: .normal)
++        DeltaGramAPI.postJSON(account: self.context.account, path: "/api/event/spin", object: [:], completion: { [weak self] json, error in
++            guard let self else {
++                return
++            }
++            self.busy = false
++            guard let json, let prizeJson = json["prize"] as? [String: Any] else {
++                DeltaGramPresentation.alert(title: nil, message: error ?? "Не получилось, попробуйте ещё раз", from: self.hostController)
++                self.load()
++                return
++            }
++            let prize = DeltaGramEventPrize(prizeJson)
++            let next = (json["state"] as? [String: Any]).flatMap { DeltaGramEventState($0) }
++            self.wheel.spin(toSlotId: prize.slot, completion: { [weak self] in
++                guard let self else {
++                    return
++                }
++                if let next {
++                    self.apply(next)
++                }
++                self.celebrate(prize)
++            })
++        })
++    }
++
++    private func claim(_ day: DeltaGramEventDay) {
++        if self.busy {
++            return
++        }
++        if day.state == "claimed" {
++            DeltaGramPresentation.alert(title: nil, message: "\(day.day) декабря уже открыто: \(day.label)", from: self.hostController)
++            return
++        }
++        if day.state == "locked" {
++            DeltaGramPresentation.alert(title: nil, message: "Окошко откроется \(day.day) декабря", from: self.hostController)
++            return
++        }
++        self.busy = true
++        DeltaGramAPI.postJSON(account: self.context.account, path: "/api/event/advent", object: ["day": day.day], completion: { [weak self] json, error in
++            guard let self else {
++                return
++            }
++            self.busy = false
++            guard let json, let prizeJson = json["prize"] as? [String: Any] else {
++                DeltaGramPresentation.alert(title: nil, message: error ?? "Не получилось, попробуйте ещё раз", from: self.hostController)
++                return
++            }
++            if let next = json["state"] as? [String: Any] {
++                self.apply(DeltaGramEventState(next))
++            }
++            self.celebrate(DeltaGramEventPrize(prizeJson))
++        })
++    }
++
++    private func celebrate(_ prize: DeltaGramEventPrize) {
++        UINotificationFeedbackGenerator().notificationOccurred(.success)
++        self.burst()
++        let title = prize.kind == "frame" ? "Невероятно! 🎉" : "Ваш приз 🎁"
++        DeltaGramPresentation.alert(title: title, message: "\(prize.label)\n\n\(prize.details)", from: self.hostController)
++    }
++
++    /// A short confetti-like burst of golden sparkles over the wheel.
++    private func burst() {
++        let emitter = CAEmitterLayer()
++        let origin = self.wheel.convert(CGPoint(x: self.wheel.bounds.midX, y: self.wheel.bounds.midY), to: self)
++        emitter.emitterPosition = origin
++        emitter.emitterShape = .point
++        let cell = CAEmitterCell()
++        cell.contents = UIGraphicsImageRenderer(size: CGSize(width: 10.0, height: 10.0)).image { context in
++            UIColor.white.setFill()
++            context.cgContext.fillEllipse(in: CGRect(x: 0.0, y: 0.0, width: 10.0, height: 10.0))
++        }.cgImage
++        cell.birthRate = 260.0
++        cell.lifetime = 1.8
++        cell.velocity = 260.0
++        cell.velocityRange = 120.0
++        cell.emissionRange = .pi * 2.0
++        cell.yAcceleration = 260.0
++        cell.scale = 0.5
++        cell.scaleRange = 0.3
++        cell.color = eventGold.cgColor
++        cell.redRange = 0.2
++        cell.blueRange = 0.6
++        cell.alphaSpeed = -0.5
++        emitter.emitterCells = [cell]
++        self.layer.addSublayer(emitter)
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: {
++            emitter.birthRate = 0.0
++        })
++        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: {
++            emitter.removeFromSuperlayer()
++        })
++    }
++
++    @objc private func snowChatsChanged() {
++        DeltaGramEventSettings.snowInChats = self.snowChatsSwitch.isOn
++    }
++
++    @objc private func snowTabChanged() {
++        DeltaGramEventSettings.snowInTab = self.snowTabSwitch.isOn
++        self.snow.isHidden = !self.snowTabSwitch.isOn
++    }
++}
++
++// MARK: - Controllers
++
++/// The event as a main tab next to Chats and Settings.
++public final class DeltaGramEventTabController: ViewController {
++    private let context: AccountContext
++    private var eventView: DeltaGramEventView?
++
++    public init(context: AccountContext) {
++        self.context = context
++        super.init(navigationBarPresentationData: nil)
++        self.title = "Ивент"
++        self.tabBarItem.title = "Ивент"
++        let icon = DeltaGramEventTabController.tabIcon()
++        self.tabBarItem.image = icon
++        self.tabBarItem.selectedImage = icon
++        self.statusBar.statusBarStyle = .White
++    }
++
++    required public init(coder aDecoder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    static func tabIcon() -> UIImage {
++        let size = CGSize(width: 30.0, height: 30.0)
++        let image = UIGraphicsImageRenderer(size: size).image { context in
++            let c = context.cgContext
++            c.setStrokeColor(UIColor.black.cgColor)
++            c.setLineWidth(2.0)
++            c.setLineCap(.round)
++            DeltaGramEventDrawing.snowflake(in: c, center: CGPoint(x: 15.0, y: 15.0), radius: 11.5)
++        }
++        return image.withRenderingMode(.alwaysTemplate)
++    }
++
++    override public func displayNodeDidLoad() {
++        super.displayNodeDidLoad()
++        let eventView = DeltaGramEventView(context: self.context)
++        eventView.hostController = self
++        self.displayNode.view.addSubview(eventView)
++        self.eventView = eventView
++    }
++
++    override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
++        super.containerLayoutUpdated(layout, transition: transition)
++        guard let eventView = self.eventView else {
++            return
++        }
++        eventView.frame = CGRect(origin: .zero, size: layout.size)
++        let top = (layout.statusBarHeight ?? 20.0) + 8.0
++        let bottom = layout.intrinsicInsets.bottom + 16.0
++        eventView.contentInsets = UIEdgeInsets(top: top, left: 0.0, bottom: bottom, right: 0.0)
++    }
++
++    override public func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        self.eventView?.load()
++    }
++}
++
++/// The same screen presented modally (from Settings).
++public final class DeltaGramEventController: UIViewController {
++    private let context: AccountContext
++    private var eventView: DeltaGramEventView?
++
++    public init(context: AccountContext) {
++        self.context = context
++        super.init(nibName: nil, bundle: nil)
++        self.title = "Новогодний ивент"
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    override public func viewDidLoad() {
++        super.viewDidLoad()
++        let eventView = DeltaGramEventView(context: self.context)
++        eventView.hostController = self
++        self.view.addSubview(eventView)
++        self.eventView = eventView
++        self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(self.donePressed))
++    }
++
++    override public func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        self.eventView?.frame = self.view.bounds
++        self.eventView?.contentInsets = UIEdgeInsets(top: self.view.safeAreaInsets.top + 8.0, left: 0.0, bottom: self.view.safeAreaInsets.bottom + 16.0, right: 0.0)
++    }
++
++    @objc private func donePressed() {
++        self.dismiss(animated: true, completion: nil)
++    }
++}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift b/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift
 new file mode 100644
 index 00000000..f37d9f18
@@ -29450,7 +30506,7 @@ index 9b2cd443..aea8ad1c 100644
  }
  
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda..56fa6824 100644
+index 83cf8fda..63f7890f 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 @@ -11,6 +11,7 @@ import SettingsUI
@@ -29461,7 +30517,7 @@ index 83cf8fda..56fa6824 100644
  
  /// The Settings rows' own actions beside the destinations (`openSettings`): the other accounts (switch, menu, log out),
  /// a suggestion's dismissal, the bot apps. Today's `PeerInfoSettingsTabActions.swift` and `PeerInfoScreen.openBotApp`.
-@@ -37,6 +38,30 @@ extension SettingsScreen {
+@@ -37,6 +38,32 @@ extension SettingsScreen {
              let _ = self.context.engine.notices.dismissServerProvidedSuggestion(suggestion: suggestion.id).startStandalone()
          case let .openBot(bot):
              self.openBotApp(bot)
@@ -29487,13 +30543,15 @@ index 83cf8fda..56fa6824 100644
 +            }))
 +        case "banner":
 +            DeltaGramBannerPicker.present(account: context.account, userId: userId)
++        case "event":
++            DeltaGramPresentation.presentModally(DeltaGramEventController(context: context))
 +        default:
 +            break
          }
      }
  
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
-index d1f97fdc..91f34af0 100644
+index d1f97fdc..b8d9ecf1 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
 @@ -21,6 +21,8 @@ enum SettingsRowAction {
@@ -29505,7 +30563,7 @@ index d1f97fdc..91f34af0 100644
  }
  
  /// The Settings rows as card rows (`ProfileSectionStackView`), with today's titles, icons and labels
-@@ -175,6 +177,12 @@ enum SettingsRowBuilder {
+@@ -175,6 +177,14 @@ enum SettingsRowBuilder {
                          value = .none
                      }
                      cardRows.append(disclosure("wallet", icon: PresentationResourcesSettings.money, title: strings.Settings_Money, value: value, titleBadge: ProfileDisclosureRowContent.TitleBadge(text: strings.Settings_New, color: theme.list.itemCheckColors.fillColor), destination: .wallet))
@@ -29515,10 +30573,12 @@ index d1f97fdc..91f34af0 100644
 +                    actions["deltagram.frames"] = .deltaGram("frames")
 +                    cardRows.append(ProfileScreenComponent.disclosureRow(id: "deltagram.banner", icon: PresentationResourcesSettings.photosBlue, title: "Банер профілю", value: .none, titleBadge: nil, rowsContext: c, contents: &contents))
 +                    actions["deltagram.banner"] = .deltaGram("banner")
++                    cardRows.append(ProfileScreenComponent.disclosureRow(id: "deltagram.event", icon: PresentationResourcesSettings.premiumGift, title: "Новогодний ивент", value: .none, titleBadge: nil, rowsContext: c, contents: &contents))
++                    actions["deltagram.event"] = .deltaGram("event")
                  case let .proxy(state):
                      let label: String
                      switch state {
-@@ -277,7 +285,8 @@ func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> Setting
+@@ -277,7 +287,8 @@ func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> Setting
          }
          f.suggestion = settingsSuggestion(gracePremium: settings.premiumGracePeriod, validatePhone: settings.suggestPhoneNumberConfirmation && isUser, validatePassword: settings.suggestPasswordConfirmation, setupPassword: settings.suggestPasswordSetup)
          f.otherAccounts = settings.accountsAndPeers.map { SettingsAccount(id: $0.0.account.id.int64, unread: $0.2) }
@@ -29953,6 +31013,31 @@ index 6444271d..ad0f8333 100644
          
          hostView.containerView.layer.addSublayer(MetalEngine.shared.rootLayer)
          // On the first start after an update, compile the pipelines that would otherwise stall their first use.
+diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+index ea9b3ab6..96719e82 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import DeltaGramUI
+ import CoreList
+ import UIKit
+ import AsyncDisplayKit
+@@ -1347,6 +1348,14 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+     override func didLoad() {
+         super.didLoad()
+         
++        // DeltaGram winter event: falling snow over the messages (Settings in the "Ивент" tab).
++        if DeltaGramEventSettings.snowInChats {
++            let snowView = DeltaGramSnowView(density: 0.7, color: UIColor(white: 1.0, alpha: 0.85))
++            snowView.frame = self.historyNodeContainer.view.bounds
++            snowView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++            self.historyNodeContainer.view.addSubview(snowView)
++        }
++        
+         let recognizer = WindowPanRecognizer(target: nil, action: nil)
+         recognizer.cancelsTouchesInView = false
+         recognizer.delaysTouchesBegan = false
 diff --git a/submodules/TelegramUI/Sources/OpenUrl.swift b/submodules/TelegramUI/Sources/OpenUrl.swift
 index b98b8902..b9de6ec4 100644
 --- a/submodules/TelegramUI/Sources/OpenUrl.swift
@@ -29966,6 +31051,44 @@ index b98b8902..b9de6ec4 100644
      // A login part hides the host a link opens (see `externalUrlWithLoginPart`). Every external link leaves through
      // here, whoever opens it, so here it is confirmed, unless a prompt that showed the real host was just accepted.
      if let loginPartUrl = externalUrlWithLoginPart(url), !consumeLoginPartConfirmation(loginPartUrl) {
+diff --git a/submodules/TelegramUI/Sources/TelegramRootController.swift b/submodules/TelegramUI/Sources/TelegramRootController.swift
+index 66e74ffe..5a37a633 100644
+--- a/submodules/TelegramUI/Sources/TelegramRootController.swift
++++ b/submodules/TelegramUI/Sources/TelegramRootController.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import DeltaGramUI
+ import UIKit
+ import Display
+ import AsyncDisplayKit
+@@ -85,6 +86,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
+     public var chatListController: ChatListController?
+     public var accountSettingsController: PeerInfoScreen?
+     public var newsController: NewsScreen?
++    public var deltaGramEventController: DeltaGramEventTabController?
+     
+     private var permissionsDisposable: Disposable?
+     private var presentationDataDisposable: Disposable?
+@@ -239,6 +241,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
+             controllers.append(newsController)
+         }
+         controllers.append(chatListController)
++        let deltaGramEventController = DeltaGramEventTabController(context: self.context)
++        controllers.append(deltaGramEventController)
++        self.deltaGramEventController = deltaGramEventController
+         
+         var restoreSettignsController: (ViewController & SettingsController)?
+         if let sharedContext = self.context.sharedContext as? SharedAccountContextImpl {
+@@ -296,6 +301,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
+             controllers.append(newsController)
+         }
+         controllers.append(self.chatListController!)
++        if let deltaGramEventController = self.deltaGramEventController {
++            controllers.append(deltaGramEventController)
++        }
+         controllers.append(self.accountSettingsController!)
+ 
+         // A removed selected tab would otherwise fall back to index 0 (Contacts): select Chats instead.
 diff --git a/submodules/TelegramUIPreferences/Sources/ExperimentalUISettings.swift b/submodules/TelegramUIPreferences/Sources/ExperimentalUISettings.swift
 index 133844b3..814840dc 100644
 --- a/submodules/TelegramUIPreferences/Sources/ExperimentalUISettings.swift
