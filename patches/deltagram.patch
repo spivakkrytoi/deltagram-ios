@@ -26123,10 +26123,10 @@ index 00000000..2984d541
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramCardViews.swift b/submodules/DeltaGramUI/Sources/DeltaGramCardViews.swift
 new file mode 100644
-index 00000000..999b40e0
+index 00000000..a9f7e9e4
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramCardViews.swift
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,398 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -26259,14 +26259,21 @@ index 00000000..999b40e0
 +        fatalError("init(coder:) has not been implemented")
 +    }
 +
++    /// The Stars card: the same wallet card, tinted gold, with the Stars balance and the @username.
++    var isStars = false
++
 +    func update(context: AccountContext, card: DeltaGramCard, holder: String, size: CGSize) {
 +        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
 +        let address: String
-+        if !card.tonAddress.isEmpty {
++        if self.isStars {
++            let username = card.username.trimmingCharacters(in: .whitespacesAndNewlines)
++            address = username.isEmpty ? "STAR 1780 \(card.userId)" : "@" + username
++        } else if !card.tonAddress.isEmpty {
 +            address = card.tonAddress.uppercased()
 +        } else {
 +            address = "GRAM1780\(card.userId)"
 +        }
++        let stars = max(0, min(card.stars, Int64.max / 1_000_000_000))
 +        self.colored.isHidden = true
 +        let pressed: () -> Void = { [weak self] in
 +            self?.pressed?()
@@ -26275,7 +26282,7 @@ index 00000000..999b40e0
 +            transition: .immediate,
 +            component: AnyComponent(WalletCardComponent(
 +                theme: presentationData.theme,
-+                balance: card.ton,
++                balance: self.isStars ? stars * 1_000_000_000 : card.ton,
 +                fiatCurrency: .usd,
 +                fiatRate: WalletContext.FiatRate(unitsPerUsd: 1.0, unitsPerGram: DeltaGramFormat.tonUsd),
 +                dateTimeFormat: presentationData.dateTimeFormat,
@@ -26283,7 +26290,11 @@ index 00000000..999b40e0
 +                address: address,
 +                isVisible: true,
 +                cardPressed: pressed,
-+                qrPressed: pressed
++                qrPressed: pressed,
++                currencyTitle: self.isStars ? "STARS" : "GRAM",
++                secondaryTextOverride: self.isStars ? DeltaGramFormat.fiatFromStars(card.stars) : nil,
++                plainAddress: self.isStars,
++                currencyGlyph: self.isStars ? "⭐️" : nil
 +            )),
 +            environment: {},
 +            containerSize: size
@@ -26296,6 +26307,10 @@ index 00000000..999b40e0
 +            view.frame = CGRect(x: floor((size.width - cardSize.width) / 2.0), y: floor((size.height - cardSize.height) / 2.0), width: cardSize.width, height: cardSize.height)
 +            // In the pager a horizontal drag turns the page: the card's own tilt pan is off, its press stays.
 +            (view as? WalletCardComponent.View)?.stickerInteractionLocked = true
++            if self.isStars, let cardView = view as? WalletCardComponent.View {
++                let style = WalletCardComponent.starsGiftStyle
++                cardView.setGiftStyle(from: style, to: style, origin: .zero, progress: 1)
++            }
 +        }
 +    }
 +}
@@ -26402,7 +26417,11 @@ index 00000000..999b40e0
 +
 +final class DeltaGramCardsPagerView: UIView, UIScrollViewDelegate {
 +    let gramCard = DeltaGramGramCardView()
-+    let starsCard = DeltaGramFlatCardView()
++    let starsCard: DeltaGramGramCardView = {
++        let view = DeltaGramGramCardView()
++        view.isStars = true
++        return view
++    }()
 +    private let scrollView = DeltaGramPagerScrollView()
 +    private let pages = [UIView(), UIView()]
 +    private let dots = [UIView(), UIView()]
@@ -26503,7 +26522,7 @@ index 00000000..999b40e0
 +        let cardWidth = max(1.0, self.bounds.width - 40.0)
 +        let size = CGSize(width: cardWidth, height: deltaGramCardHeight(width: cardWidth))
 +        self.gramCard.update(context: context, card: card, holder: holder, size: size)
-+        self.starsCard.update(colors: DeltaGramCardStyle.colors(1), holder: holder, number: "STAR 1780 \(card.userId)", balance: "★ " + DeltaGramFormat.stars(card.stars) + " STARS", fiat: DeltaGramFormat.fiatFromStars(card.stars), dark: true)
++        self.starsCard.update(context: context, card: card, holder: holder, size: size)
 +    }
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift b/submodules/DeltaGramUI/Sources/DeltaGramFramePickerController.swift
@@ -26811,7 +26830,7 @@ index 00000000..cbddf741
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramMoneyController.swift b/submodules/DeltaGramUI/Sources/DeltaGramMoneyController.swift
 new file mode 100644
-index 00000000..dea37071
+index 00000000..9ff2e945
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramMoneyController.swift
 @@ -0,0 +1,354 @@
@@ -26880,7 +26899,7 @@ index 00000000..dea37071
 +        self.pager.pageChanged = { [weak self] _ in
 +            self?.updateActive()
 +        }
-+        // A card opens as Telegram's: the GRAM card on the real wallet card screen, the Stars card on the Stars screen.
++        // A card opens on the real wallet card screen: GRAM in blue, Stars in gold.
 +        self.pager.gramCard.pressed = { [weak self] in
 +            guard let self else {
 +                return
@@ -26891,7 +26910,7 @@ index 00000000..dea37071
 +            guard let self else {
 +                return
 +            }
-+            DeltaGramWallet.openOwnStars(context: self.context, closing: self)
++            DeltaGramWallet.openOwnStarsCard(context: self.context, closing: self)
 +        }
 +
 +        self.actionButton.addTarget(self, action: #selector(self.sendPressed), for: .touchUpInside)
@@ -28056,10 +28075,10 @@ index 00000000..6641202f
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramWallet.swift b/submodules/DeltaGramUI/Sources/DeltaGramWallet.swift
 new file mode 100644
-index 00000000..11be1095
+index 00000000..8de497f3
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramWallet.swift
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,113 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -28139,6 +28158,20 @@ index 00000000..11be1095
 +            let host = presented.navigationController ?? presented
 +            host.dismiss(animated: true, completion: {
 +                DeltaGramWallet.openCard(context: context, peer: peer, card: nil, sourceView: nil, navigationController: nil)
++            })
++        })
++    }
++
++    /// The account's own Stars card (the gold wallet card) from a screen presented over the app (Money).
++    public static func openOwnStarsCard(context: AccountContext, closing presented: UIViewController) {
++        let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
++        |> deliverOnMainQueue).startStandalone(next: { peer in
++            guard let peer else {
++                return
++            }
++            let host = presented.navigationController ?? presented
++            host.dismiss(animated: true, completion: {
++                DeltaGramWallet.openStarsCard(context: context, peer: peer, sourceView: nil, navigationController: nil)
 +            })
 +        })
 +    }
@@ -28244,6 +28277,18 @@ index c3f81b5f..11036d91 100644
                          
                          return initializedNetwork(accountId: id, arguments: networkArguments, supplementary: supplementary, datacenterId: initialDatacenterId, keychain: keychain, basePath: path, testingEnvironment: beginWithTestingEnvironment, languageCode: localizationSettings?.primaryComponent.languageCode, proxySettings: proxySettings, networkSettings: networkSettings, networkEngine: networkEngine, phoneNumber: nil, useRequestTimeoutTimers: useRequestTimeoutTimers, appConfiguration: appConfig, awaitsLaunchLead: false)
                          |> map { network -> AccountResult in
+diff --git a/submodules/TelegramCore/Sources/Account/AccountManager.swift b/submodules/TelegramCore/Sources/Account/AccountManager.swift
+index 6e92795f..8bf5e71b 100644
+--- a/submodules/TelegramCore/Sources/Account/AccountManager.swift
++++ b/submodules/TelegramCore/Sources/Account/AccountManager.swift
+@@ -140,6 +140,7 @@ private var declaredEncodables: Void = {
+     declareEncodable(SourceReferenceMessageAttribute.self, f: { SourceReferenceMessageAttribute(decoder: $0) })
+     declareEncodable(SourceAuthorInfoMessageAttribute.self, f: { SourceAuthorInfoMessageAttribute(decoder: $0) })
+     declareEncodable(EditedMessageAttribute.self, f: { EditedMessageAttribute(decoder: $0) })
++    declareEncodable(DeltaGramDeletedMessageAttribute.self, f: { DeltaGramDeletedMessageAttribute(decoder: $0) })
+     declareEncodable(ReplyMarkupMessageAttribute.self, f: { ReplyMarkupMessageAttribute(decoder: $0) })
+     declareEncodable(OutgoingChatContextResultMessageAttribute.self, f: { OutgoingChatContextResultMessageAttribute(decoder: $0) })
+     declareEncodable(HttpReferenceMediaResource.self, f: { HttpReferenceMediaResource(decoder: $0) })
 diff --git a/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift b/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift
 index 554b7bf6..499d4e54 100644
 --- a/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift
@@ -28417,6 +28462,120 @@ index 1072269c..ff988027 100644
                  let externalRequestVerificationStream = arguments.externalRequestVerificationStream
                  context.setExternalRequestVerification({ nonce in
                      return MTSignal(generator: { subscriber in
+diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
+index 5244f7b5..8e176aa4 100644
+--- a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
++++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
+@@ -325,6 +325,15 @@ extension ReplayContext {
+     }
+     
+     func applyDeleteMessagesWithGlobalIds(_ ids: [Int32]) {
++        // DeltaGram: messages deleted by others stay, marked as deleted.
++        if DeltaGramKeepDeleted.isEnabled {
++            let messageIds = transaction.messageIdsForGlobalIds(ids)
++            if !messageIds.isEmpty {
++                let _ = DeltaGramKeepDeleted.keep(transaction: transaction, ids: messageIds)
++                deletedMessageIds.append(contentsOf: ids.map { .global($0) })
++                return
++            }
++        }
+         // An id that names no stored message names no chat: the counters that could count it are forgotten.
+         let attributed = transaction.messageIdsForGlobalIds(ids).count
+         var resourceIds: [MediaResourceId] = []
+@@ -341,6 +350,18 @@ extension ReplayContext {
+     }
+     
+     func applyDeleteMessages(_ ids: [MessageId]) {
++        // DeltaGram: messages deleted by others stay, marked as deleted.
++        var ids = ids
++        if DeltaGramKeepDeleted.isEnabled {
++            let kept = DeltaGramKeepDeleted.keep(transaction: transaction, ids: ids)
++            if !kept.isEmpty {
++                deletedMessageIds.append(contentsOf: kept.map { .messageId($0) })
++                ids = ids.filter { !kept.contains($0) }
++                if ids.isEmpty {
++                    return
++                }
++            }
++        }
+         _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
+             self.addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
+         })
+diff --git a/submodules/TelegramCore/Sources/SyncCore/SyncCore_DeltaGramDeletedMessageAttribute.swift b/submodules/TelegramCore/Sources/SyncCore/SyncCore_DeltaGramDeletedMessageAttribute.swift
+new file mode 100644
+index 00000000..d71bcc8a
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/SyncCore/SyncCore_DeltaGramDeletedMessageAttribute.swift
+@@ -0,0 +1,69 @@
++import Foundation
++import Postbox
++
++/// DeltaGram: a message deleted by someone else, kept on this device and drawn marked as deleted
++/// (Android's `keptDeleted`). Set by the replay of received deletions while keeping is on.
++public class DeltaGramDeletedMessageAttribute: MessageAttribute {
++    public let date: Int32
++
++    public init(date: Int32) {
++        self.date = date
++    }
++
++    required public init(decoder: PostboxDecoder) {
++        self.date = decoder.decodeInt32ForKey("d", orElse: 0)
++    }
++
++    public func encode(_ encoder: PostboxEncoder) {
++        encoder.encodeInt32(self.date, forKey: "d")
++    }
++}
++
++public enum DeltaGramKeepDeleted {
++    public static let defaultsKey = "deltagram_keep_deleted"
++
++    /// On unless turned off (Android's default).
++    public static var isEnabled: Bool {
++        if UserDefaults.standard.object(forKey: DeltaGramKeepDeleted.defaultsKey) == nil {
++            return true
++        }
++        return UserDefaults.standard.bool(forKey: DeltaGramKeepDeleted.defaultsKey)
++    }
++
++    /// Marks the stored messages among `ids` as deleted instead of removing them; returns the ids it kept.
++    static func keep(transaction: Transaction, ids: [MessageId]) -> Set<MessageId> {
++        var kept = Set<MessageId>()
++        let now = Int32(Date().timeIntervalSince1970)
++        for id in ids {
++            guard id.namespace == Namespaces.Message.Cloud, let message = transaction.getMessage(id) else {
++                continue
++            }
++            if message.attributes.contains(where: { $0 is DeltaGramDeletedMessageAttribute }) {
++                kept.insert(id)
++                continue
++            }
++            kept.insert(id)
++            transaction.updateMessage(id, update: { currentMessage in
++                var storeForwardInfo: StoreMessageForwardInfo?
++                if let forwardInfo = currentMessage.forwardInfo {
++                    storeForwardInfo = StoreMessageForwardInfo(forwardInfo)
++                }
++                var attributes = currentMessage.attributes
++                attributes.append(DeltaGramDeletedMessageAttribute(date: now))
++                return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
++            })
++        }
++        return kept
++    }
++}
++
++public extension Message {
++    var deltaGramDeletedDate: Int32? {
++        for attribute in self.attributes {
++            if let attribute = attribute as? DeltaGramDeletedMessageAttribute {
++                return attribute.date
++            }
++        }
++        return nil
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/SyncCore/SyncCore_NetworkEngineSettings.swift b/submodules/TelegramCore/Sources/SyncCore/SyncCore_NetworkEngineSettings.swift
 index 17aad0b7..80131230 100644
 --- a/submodules/TelegramCore/Sources/SyncCore/SyncCore_NetworkEngineSettings.swift
@@ -28472,6 +28631,19 @@ index 6013f525..b292e9e8 100644
                  } else if case .giftStars = action.action {
                      result.append((message, ChatMessageGiftBubbleContentNode.self, itemAttributes, BubbleItemAttributes(isAttachment: false, neighborType: .text, neighborSpacing: .default)))
                  } else if case .giftTon = action.action {
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+index bf71cb20..4b533e39 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+@@ -258,5 +258,8 @@ public func stringForMessageTimestampStatus(
+         }
+     }
+     
++    if message.attributes.contains(where: { $0 is DeltaGramDeletedMessageAttribute }) {
++        dateText = "🗑 " + dateText
++    }
+     return dateText
+ }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageTransferBubbleContentNode/Sources/ChatMessageTransferBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageTransferBubbleContentNode/Sources/ChatMessageTransferBubbleContentNode.swift
 index 1cf36068..60cbcee9 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageTransferBubbleContentNode/Sources/ChatMessageTransferBubbleContentNode.swift
@@ -29357,7 +29529,7 @@ index d1f97fdc..91f34af0 100644
          if !settings.proxySettings.servers.isEmpty {
              if settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
 diff --git a/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift b/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift
-index 8dd678e0..6ab30e08 100644
+index 8dd678e0..728d21d5 100644
 --- a/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift
 +++ b/submodules/TelegramUI/Components/Wallet/PeerWalletScreen/Sources/PeerWalletScreen.swift
 @@ -16,6 +16,21 @@ import WalletContext
@@ -29489,7 +29661,26 @@ index 8dd678e0..6ab30e08 100644
                  )),
                  environment: {},
                  containerSize: CGSize(width: cardWidth, height: cardHeightLimit)
-@@ -660,7 +709,14 @@ private final class PeerWalletOverlayComponent: Component {
+@@ -643,7 +692,7 @@ private final class PeerWalletOverlayComponent: Component {
+                 cardView.giftButtonDefaultColor = walletAccentColor
+                 // Reuse the card's color mapping, as in WalletScreen. setGiftStyle
+                 // resolves the destination color synchronously for this static style.
+-                let styled = state.stickers.contains(where: { $0.style != nil })
++                let styled = isStars || state.stickers.contains(where: { $0.style != nil })
+                 cardView.giftStyleUpdated = { _, to, _, _, _, _ in
+                     if styled {
+                         buttonColor = to
+@@ -654,13 +703,22 @@ private final class PeerWalletOverlayComponent: Component {
+                 self.state = state
+                 if self.stickerTap.view !== cardView { cardView.addGestureRecognizer(self.stickerTap) }
+                 let source = state.stickers.last(where: { $0.style != nil })
+-                cardView.setGiftStyle(from: source?.style, to: source?.style, origin: .zero, progress: 1,
+-                    pattern: source.flatMap { state.stickerMedia[$0.gift.address]?.patternImage })
++                // DeltaGram: the Stars card is the GRAM card tinted gold.
++                let cardStyle = isStars ? WalletCardComponent.starsGiftStyle : source?.style
++                cardView.setGiftStyle(from: cardStyle, to: cardStyle, origin: .zero, progress: 1,
++                    pattern: isStars ? nil : source.flatMap { state.stickerMedia[$0.gift.address]?.patternImage })
+                 cardView.giftStyleUpdated = nil
              }
  
              let isOwnWallet = component.peer.id == component.context.account.peerId
@@ -29505,7 +29696,7 @@ index 8dd678e0..6ab30e08 100644
              let buttonSize = self.sendButton.update(
                  transition: transition,
                  component: AnyComponent(ButtonComponent(
-@@ -672,11 +728,11 @@ private final class PeerWalletOverlayComponent: Component {
+@@ -672,11 +730,11 @@ private final class PeerWalletOverlayComponent: Component {
                          cornerRadius: 26.0
                      ),
                      content: AnyComponentWithIdentity(id: "send", component: AnyComponent(Text(
@@ -29519,7 +29710,7 @@ index 8dd678e0..6ab30e08 100644
                      action: {
                          guard let controller = controller() as? PeerWalletScreen else { return }
                          if showsWalletInfo {
-@@ -718,11 +774,11 @@ public final class PeerWalletScreen: ViewControllerComponentContainer {
+@@ -718,11 +776,11 @@ public final class PeerWalletScreen: ViewControllerComponentContainer {
      private var didAnimateIn = false
      private var transitionSource: PeerWalletTransitionSource?
  
@@ -29672,6 +29863,19 @@ index bf9677d3..db6a380d 100644
                          font: Font.monospace(11.0 * scale),
                          textColor: self.giftAddressColor
                      )),
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardGiftStyle.swift b/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardGiftStyle.swift
+index 03d6d64c..7252a9a4 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardGiftStyle.swift
++++ b/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardGiftStyle.swift
+@@ -201,3 +201,8 @@ enum WalletGiftPattern {
+         ctx.endTransparencyLayer()
+     }
+ }
++
++public extension WalletCardComponent {
++    /// DeltaGram's Stars card: the GRAM card's material tinted gold.
++    static let starsGiftStyle = WalletContext.CardGiftStyle(innerColor: Int32(0xFFC94A), outerColor: Int32(0xE39A12), patternColor: Int32(0xB8740B), patternFile: nil)
++}
 diff --git a/submodules/TelegramUI/Resources/Animations/dg_frame_blue.json b/submodules/TelegramUI/Resources/Animations/dg_frame_blue.json
 new file mode 100644
 index 00000000..dd17ae35
