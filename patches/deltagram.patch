@@ -25929,10 +25929,10 @@ index 00000000..805087eb
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramBannerPicker.swift b/submodules/DeltaGramUI/Sources/DeltaGramBannerPicker.swift
 new file mode 100644
-index 00000000..8196ffb4
+index 00000000..eaaf54d5
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramBannerPicker.swift
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,119 @@
 +import Foundation
 +import UIKit
 +import TelegramCore
@@ -25962,6 +25962,9 @@ index 00000000..8196ffb4
 +            controller.delegate = picker
 +            DeltaGramPresentation.topViewController()?.present(controller, animated: true, completion: nil)
 +        }))
++        sheet.addAction(UIAlertAction(title: "Удалить баннер", style: .destructive, handler: { _ in
++            DeltaGramBannerPicker.deleteBanner(account: account, userId: userId)
++        }))
 +        sheet.addAction(UIAlertAction(title: "Скасувати", style: .cancel, handler: nil))
 +        if let top = DeltaGramPresentation.topViewController() {
 +            if let popover = sheet.popoverPresentationController {
@@ -25971,6 +25974,22 @@ index 00000000..8196ffb4
 +            }
 +            top.present(sheet, animated: true, completion: nil)
 +        }
++    }
++
++    /// Removes the banner (`POST /api/cards/banner/delete`, body `{}`, signed like the upload) and drops it locally.
++    public static func deleteBanner(account: Account, userId: Int64) {
++        let progress = UIAlertController(title: "Удаляем баннер…", message: nil, preferredStyle: .alert)
++        DeltaGramPresentation.topViewController()?.present(progress, animated: true, completion: nil)
++        DeltaGramAPI.postJSON(account: account, path: "/api/cards/banner/delete", object: [:], completion: { json, error in
++            progress.dismiss(animated: true, completion: {
++                if error == nil, (json?["ok"] as? Bool) ?? true {
++                    DeltaGramRegistry.shared.removeLocalBanner(userId: userId)
++                    DeltaGramPresentation.alert(title: "Готово", message: "Баннер удалён.")
++                } else {
++                    DeltaGramPresentation.alert(title: "Не удалось удалить баннер", message: error ?? (json?["error"] as? String) ?? "Ошибка сервера")
++                }
++            })
++        })
 +    }
 +
 +    public func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -28744,10 +28763,10 @@ index 00000000..d12dc466
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramRegistry.swift b/submodules/DeltaGramUI/Sources/DeltaGramRegistry.swift
 new file mode 100644
-index 00000000..58b06f7e
+index 00000000..f6795b47
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramRegistry.swift
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,273 @@
 +import Foundation
 +import UIKit
 +
@@ -28865,6 +28884,16 @@ index 00000000..58b06f7e
 +        NotificationCenter.default.post(name: DeltaGramRegistry.didUpdateNotification, object: nil)
 +    }
 +
++    /// The banner was deleted: it disappears now, and a registry answer that still lists it is ignored for two minutes.
++    public func removeLocalBanner(userId: Int64) {
++        if let url = self.bannerURL(userId: userId) {
++            self.images.removeObject(forKey: url.absoluteString as NSString)
++        }
++        self.banners.removeValue(forKey: userId)
++        self.pendingBanners[userId] = ("", Date())
++        NotificationCenter.default.post(name: DeltaGramRegistry.didUpdateNotification, object: nil)
++    }
++
 +    /// The image at `url`, from the cache at once or downloaded; `completion` runs on the main thread.
 +    public func image(url: URL, completion: @escaping (UIImage?) -> Void) {
 +        let key = url.absoluteString
@@ -28927,9 +28956,13 @@ index 00000000..58b06f7e
 +                }
 +            }
 +            // An upload newer than this answer stays visible for two minutes (Android's `pendingUploads`).
++            // A deletion (an empty token) keeps the banner hidden the same way.
 +            for (id, pending) in self.pendingBanners {
-+                if next[id] == pending.token || Date().timeIntervalSince(pending.time) > 120.0 {
++                let settled = pending.token.isEmpty ? next[id] == nil : next[id] == pending.token
++                if settled || Date().timeIntervalSince(pending.time) > 120.0 {
 +                    self.pendingBanners.removeValue(forKey: id)
++                } else if pending.token.isEmpty {
++                    next.removeValue(forKey: id)
 +                } else {
 +                    next[id] = pending.token
 +                }
@@ -30164,6 +30197,46 @@ index 1cf36068..60cbcee9 100644
 +        }
 +    }
 +}()
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
+index 91b084cd..40ee1077 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
+@@ -211,6 +211,9 @@ public enum ProfileAction: Equatable {
+     case addGiftsToCollection(id: Int32)
+     case reorderGifts
+     case deleteGiftCollection(id: Int32)
++    /// DeltaGram: the own gifts' bulk visibility (`/api/cards/gifts/visibility`): hide_all, show_all, keep_black,
++    /// keep_black_onyx.
++    case deltaGramGiftVisibility(mode: String)
+     /// My Profile's rows (slice 7b): the change-number flow, the username setup, edit mode on the birthday or the bio,
+     /// the business hours' and location's setup screens and their removal.
+     case editPhoneNumber
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
+index 0d4c4466..c6fe77aa 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
+@@ -140,7 +140,7 @@ public func profileGiftFilters(_ current: Set<ProfileGiftFilter>, toggling filte
+ /// One who manages the gifts (`canManage`: a channel's owner or a poster, `sendSomething`; slice 6b, N §4f, PGM:57-215)
+ /// gets today's management first: Add Collection in All, else Add Gifts; Reorder with pinned gifts or in a collection;
+ /// a destructive Delete Collection; the collection's Share second. Displayed / Hidden follow the type filters.
+-public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue: Bool, isInAll: Bool, filters: Set<ProfileGiftFilter>, canManage: Bool = false, collectionId: Int32? = nil, canReorder: Bool = false) -> [ProfileMenuEntry] {
++public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue: Bool, isInAll: Bool, filters: Set<ProfileGiftFilter>, canManage: Bool = false, collectionId: Int32? = nil, canReorder: Bool = false, isOwnProfile: Bool = false) -> [ProfileMenuEntry] {
+     var entries: [ProfileMenuEntry] = []
+     if canManage {
+         if isInAll {
+@@ -180,5 +180,12 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
+             entries.append(.item(ProfileMenuItem(kind: .giftFilter(filter), action: .toggleGiftFilter(filter, only: false), isChecked: filters.contains(filter), keepsMenuOpen: true, longPressAction: .toggleGiftFilter(filter, only: true))))
+         }
+     }
++    // DeltaGram: the account's own gifts, shown or hidden at once on the server.
++    if isOwnProfile {
++        entries.append(.separator)
++        for mode in ["hide_all", "show_all", "keep_black", "keep_black_onyx"] {
++            entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: mode), action: .deltaGramGiftVisibility(mode: mode))))
++        }
++    }
+     return entries
+ }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileContent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileContent.swift
 index 69205eb3..e885fb7f 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileContent.swift
@@ -30196,6 +30269,19 @@ index 69205eb3..e885fb7f 100644
      if let birthday = s.birthday {
          infoRows.append(.birthday(birthday.text, isToday: birthday.isToday))
      }
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
+index a4540347..f5824655 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
+@@ -127,6 +127,8 @@ public enum ProfileMenuItemKind: Equatable {
+     case addGiftsToCollection
+     case reorderGifts
+     case deleteGiftCollection
++    /// DeltaGram: the own gifts' bulk visibility (its mode).
++    case deltaGramGiftVisibility(mode: String)
+     case sortGiftsByValue
+     case sortGiftsByDate
+     case giftFilter(ProfileGiftFilter)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift
 index d9038f8d..52ef2f15 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift
@@ -30251,6 +30337,108 @@ index 081ffcc1..b8889d08 100644
              guard let environment, let walletContext = context.walletContext else {
                  return
              }
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
+index 58fa87d3..5d994fd0 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
+@@ -297,6 +297,19 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
+         return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_Reorder, icon: contextIcon("ReorderItems"), dismissesWithoutContent: false)
+     case .deleteGiftCollection:
+         return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_DeleteCollection, icon: contextIcon("Delete", destructive: true), dismissesWithoutContent: false)
++    case let .deltaGramGiftVisibility(mode):
++        let text: String
++        switch mode {
++        case "hide_all":
++            text = "Скрыть все подарки"
++        case "show_all":
++            text = "Показать все подарки"
++        case "keep_black":
++            text = "Скрыть все, кроме Black"
++        default:
++            text = "Скрыть все, кроме Black и Onyx"
++        }
++        return ProfileMenuItemAppearance(text: text, icon: bundleIcon(mode == "show_all" ? "Peer Info/ShowIcon" : "Peer Info/HideIcon"), dismissesWithoutContent: false)
+     case .shareGiftCollection:
+         return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_ShareCollection, icon: contextIcon("Forward"), dismissesWithoutContent: false)
+     case .sortGiftsByValue:
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
+index 6419b882..022ecce4 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
+@@ -12,6 +12,8 @@ import PeerInfoPaneNode
+ import PeerInfoVisualMediaPaneNode
+ import PeerInfoCommon
+ import ProfileModel
++import UndoUI
++import DeltaGramUI
+ 
+ /// The bar keys' menus and the media calendar (report K §2.1, §3.2–§3.3): Media's More (zoom, calendar, content), Gifts'
+ /// Sort (sorting, filters, a collection's link), the calendar with its day previews, and the fast-scrolling tooltip.
+@@ -113,6 +115,8 @@ final class ProfilePaneMenus: ProfileActionHandler {
+             (self.currentPaneNode as? PeerInfoStoryPaneNode)?.presentDeleteCurrentStoryFolder()
+         case let .deleteGiftCollection(id):
+             (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.deleteCollection(id: id)
++        case let .deltaGramGiftVisibility(mode):
++            self.updateDeltaGramGiftVisibility(mode: mode)
+         default:
+             return false
+         }
+@@ -355,6 +359,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+             canManage = true
+         }
+         let isCollection = giftsContext.collectionId != nil
++        let isOwnProfile = data.peer?.id == self.context.account.peerId
+         let menuState: Signal<(ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool), NoError> = giftsContext.state
+         |> map { state -> (ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool) in
+             // Reorder: pinned gifts, or a collection (PGM:37-47).
+@@ -367,7 +372,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+         |> deliverOnMainQueue
+         |> map { [weak self] (filter: ProfileGiftsContext.Filters, sorting: ProfileGiftsContext.Sorting, canReorder: Bool) -> [ProfileMenuEntry] in
+             self?.currentGiftFilter = filter
+-            return profileGiftsSortMenu(shareCollectionLink: shareCollectionLink, isSortedByValue: sorting == .value, isInAll: isInAll, filters: profileGiftFilters(filter), canManage: canManage, collectionId: collectionId, canReorder: canReorder)
++            return profileGiftsSortMenu(shareCollectionLink: shareCollectionLink, isSortedByValue: sorting == .value, isInAll: isInAll, filters: profileGiftFilters(filter), canManage: canManage, collectionId: collectionId, canReorder: canReorder, isOwnProfile: isOwnProfile)
+         }
+         // A touch outside the menu only dismisses it, on the bar too: the key does not open the menu again.
+         self.barMenu = self.menuPresenter?.present(entries, tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: { _, _ in
+@@ -375,6 +380,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
+         }, dismissed: {})
+     }
+ 
++    /// DeltaGram: hides or shows the account's own gifts at once (`POST /api/cards/gifts/visibility`, `{"mode": ...}`,
++    /// answered `{"ok":true,"changed":N}`), then a toast and the gifts list reloaded.
++    private func updateDeltaGramGiftVisibility(mode: String) {
++        let giftsContext = (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.giftsContext
++        DeltaGramAPI.postJSON(account: self.context.account, path: "/api/cards/gifts/visibility", object: ["mode": mode], completion: { [weak self] json, error in
++            guard let self else {
++                return
++            }
++            let text: String
++            if let json, error == nil, (json["ok"] as? Bool) ?? true {
++                var changed = 0
++                if let number = json["changed"] as? NSNumber {
++                    changed = number.intValue
++                }
++                let done: String
++                switch mode {
++                case "show_all":
++                    done = "Подарки показаны"
++                case "hide_all":
++                    done = "Подарки скрыты"
++                default:
++                    done = "Видимость подарков обновлена"
++                }
++                text = "\(done): \(changed)"
++            } else {
++                text = "Не удалось изменить видимость подарков: \(error ?? (json?["error"] as? String) ?? "ошибка сервера")"
++            }
++            self.environment.toast(.info(title: nil, text: text, timeout: nil, customUndoText: nil), action: { _ in return true })
++            (giftsContext ?? (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.giftsContext)?.reload()
++        })
++    }
++
+     private func toggleGiftFilter(_ filter: ProfileGiftFilter, only: Bool) {
+         guard let pane = self.currentPaneNode as? PeerInfoGiftsPaneNode, let current = self.currentGiftFilter else {
+             return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+DeltaGram.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+DeltaGram.swift
 new file mode 100644
 index 00000000..0e2afdc4
