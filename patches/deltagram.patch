@@ -30197,6 +30197,322 @@ index 1cf36068..60cbcee9 100644
 +        }
 +    }
 +}()
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftLayout.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftLayout.swift
+new file mode 100644
+index 00000000..7f74a742
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftLayout.swift
+@@ -0,0 +1,50 @@
++import Foundation
++import TelegramCore
++
++/// DeltaGram: the profile gifts' custom order and the pinned gifts' tile sizes (1x1, 2x1, 2x2), kept by deltament:
++/// `GET /api/giftlayout/{user}` (public), `POST /api/cards/gifts/order` and `POST /api/cards/gifts/tile` (signed).
++enum DeltaGramGiftLayout {
++    static let baseURL = "https://dltagram.duckdns.org"
++
++    static func request(account: Account, method: String, path: String, object: [String: Any]?, completion: @escaping ([String: Any]?) -> Void) {
++        guard let url = URL(string: DeltaGramGiftLayout.baseURL + path) else {
++            completion(nil)
++            return
++        }
++        var body: Data?
++        if let object {
++            body = try? JSONSerialization.data(withJSONObject: object, options: [])
++        }
++        var request = URLRequest(url: url, timeoutInterval: 20.0)
++        request.httpMethod = method
++        request.setValue("DeltaGramIOS", forHTTPHeaderField: "User-Agent")
++        request.setValue("application/json", forHTTPHeaderField: "Accept")
++        if let authorization = deltaGramAuthorizationHeader(account: account, method: method, path: path, body: body) {
++            request.setValue(authorization, forHTTPHeaderField: "Authorization")
++        } else if method != "GET" {
++            completion(nil)
++            return
++        }
++        if let body {
++            request.httpBody = body
++            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
++        }
++        URLSession.shared.dataTask(with: request, completionHandler: { data, response, error in
++            var json: [String: Any]?
++            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
++            if error == nil, status >= 200, status < 300, let data, !data.isEmpty {
++                json = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any]
++            }
++            DispatchQueue.main.async {
++                completion(json)
++            }
++        }).resume()
++    }
++
++    static func messageId(_ reference: StarGiftReference?) -> Int32? {
++        if case let .message(messageId)? = reference {
++            return messageId.id
++        }
++        return nil
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
+index 08011565..b7d1b16a 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
+@@ -132,6 +132,11 @@ final class GiftsListView: UIView {
+     
+     private var reorderRecognizer: ReorderGestureRecognizer?
+     
++    // DeltaGram: reordering of every gift (not only the pinned ones) and the pinned gifts' tile sizes.
++    private var dgReorderAll: Bool = false
++    private var dgTiles: [Int32: Int] = [:]
++    private var dgTilesRequested: Bool = false
++    
+     let maxPinnedCount: Int
+     
+     var contextAction: ((ProfileGiftsContext.State.StarGift, UIView, ContextGesture) -> Void)?
+@@ -306,7 +311,7 @@ final class GiftsListView: UIView {
+         
+     func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
+         for (id, visibleItem) in self.starsItems {
+-            if let view = visibleItem.1.view, view.frame.contains(point), let reference = visibleItem.0, self.isCollection || self.pinnedReferences.contains(reference) {
++            if let view = visibleItem.1.view, view.frame.contains(point), let reference = visibleItem.0, self.isCollection || self.dgReorderAll || self.pinnedReferences.contains(reference) {
+                 return (id, visibleItem.1)
+             }
+         }
+@@ -324,6 +329,105 @@ final class GiftsListView: UIView {
+         }
+     }
+     
++    func dgBeginReorderAll() {
++        self.dgReorderAll = true
++        self.beginReordering()
++    }
++    
++    func dgTile(for gift: ProfileGiftsContext.State.StarGift) -> Int {
++        guard gift.pinnedToTop, let messageId = DeltaGramGiftLayout.messageId(gift.reference) else {
++            return 0
++        }
++        return self.dgTiles[messageId] ?? 0
++    }
++    
++    func dgSetTile(gift: ProfileGiftsContext.State.StarGift, size: Int) {
++        guard let messageId = DeltaGramGiftLayout.messageId(gift.reference) else {
++            return
++        }
++        if size > 0 {
++            self.dgTiles[messageId] = size
++        } else {
++            self.dgTiles.removeValue(forKey: messageId)
++        }
++        let _ = self.updateScrolling(transition: .easeInOut(duration: 0.25))
++        self.onContentUpdated()
++        DeltaGramGiftLayout.request(account: self.context.account, method: "POST", path: "/api/cards/gifts/tile", object: ["msg_id": NSNumber(value: messageId), "size": NSNumber(value: size)], completion: { _ in })
++    }
++    
++    private func dgLoadTilesIfNeeded() {
++        if self.dgTilesRequested || self.canSelect || self.peerId.namespace != Namespaces.Peer.CloudUser {
++            return
++        }
++        self.dgTilesRequested = true
++        let path = "/api/giftlayout/\(self.peerId.id._internalGetInt64Value())"
++        DeltaGramGiftLayout.request(account: self.context.account, method: "GET", path: path, object: nil, completion: { [weak self] json in
++            guard let self, let tiles = json?["tiles"] as? [String: Any] else {
++                return
++            }
++            var result: [Int32: Int] = [:]
++            for (key, value) in tiles {
++                if let messageId = Int32(key), let size = (value as? NSNumber)?.intValue, size > 0, size <= 2 {
++                    result[messageId] = size
++                }
++            }
++            if result != self.dgTiles {
++                self.dgTiles = result
++                let _ = self.updateScrolling(transition: .immediate)
++                self.onContentUpdated()
++            }
++        })
++    }
++    
++    private func dgDenseFrames(products: [ProfileGiftsContext.State.StarGift], columns: Int, origin: CGPoint, itemSize: CGSize, spacing: CGFloat) -> [CGRect] {
++        var frames = Array(repeating: CGRect(), count: products.count)
++        var pinnedCount = 0
++        while pinnedCount < products.count && products[pinnedCount].pinnedToTop {
++            pinnedCount += 1
++        }
++        var order: [Int] = []
++        for size in [2, 1, 0] {
++            for i in 0 ..< pinnedCount where self.dgTile(for: products[i]) == size {
++                order.append(i)
++            }
++        }
++        order.append(contentsOf: Array(pinnedCount ..< products.count))
++        var occupied = Set<Int>()
++        var firstFree = 0
++        for i in order {
++            let size = self.dgTile(for: products[i])
++            let w = size > 0 ? 2 : 1
++            let h = size > 1 ? 2 : 1
++            var cell = firstFree
++            while true {
++                let col = cell % columns
++                let row = cell / columns
++                var fits = col + w <= columns
++                if fits {
++                    for r in 0 ..< h {
++                        for c in 0 ..< w where occupied.contains((row + r) * columns + col + c) {
++                            fits = false
++                        }
++                    }
++                }
++                if fits {
++                    for r in 0 ..< h {
++                        for c in 0 ..< w {
++                            occupied.insert((row + r) * columns + col + c)
++                        }
++                    }
++                    frames[i] = CGRect(x: origin.x + CGFloat(col) * (itemSize.width + spacing), y: origin.y + CGFloat(row) * (itemSize.height + spacing), width: CGFloat(w) * itemSize.width + CGFloat(w - 1) * spacing, height: CGFloat(h) * itemSize.height + CGFloat(h - 1) * spacing)
++                    break
++                }
++                cell += 1
++            }
++            while occupied.contains(firstFree) {
++                firstFree += 1
++            }
++        }
++        return frames
++    }
++    
+     func endReordering() {
+         if let parentController = self.parentController as? PeerInfoScreen {
+             parentController.togglePaneIsReordering(isReordering: false)
+@@ -355,6 +459,19 @@ final class GiftsListView: UIView {
+                         }
+                     }
+                     self.profileGifts.updatePinnedToTopStarGifts(references: pinnedReferences)
++                    if self.dgReorderAll {
++                        var ids: [NSNumber] = []
++                        for gift in starsProducts {
++                            if let messageId = DeltaGramGiftLayout.messageId(gift.reference) {
++                                ids.append(NSNumber(value: messageId))
++                            }
++                        }
++                        if !ids.isEmpty {
++                            DeltaGramGiftLayout.request(account: self.context.account, method: "POST", path: "/api/cards/gifts/order", object: ["msg_ids": ids], completion: { [weak self] _ in
++                                self?.profileGifts.reload()
++                            })
++                        }
++                    }
+                 }
+                 
+                 Queue.mainQueue().after(1.0) {
+@@ -363,6 +480,9 @@ final class GiftsListView: UIView {
+                 }
+             }
+             
++            if !isReordering {
++                self.dgReorderAll = false
++            }
+             self.updateScrolling(transition: animated ? .spring(duration: 0.4) : .immediate)
+         }
+     }
+@@ -420,6 +540,15 @@ final class GiftsListView: UIView {
+             let maxPinnedIndex: Int?
+             if self.isCollection {
+                 maxPinnedIndex = items.count - 1
++            } else if self.dgReorderAll {
++                let pinnedCount = items.filter({ $0.pinnedToTop }).count
++                let fromPinned = items.first(where: { $0.reference == reference })?.pinnedToTop ?? false
++                if fromPinned {
++                    maxPinnedIndex = pinnedCount > 0 ? pinnedCount - 1 : nil
++                } else {
++                    toIndex = max(toIndex, pinnedCount)
++                    maxPinnedIndex = items.count - 1
++                }
+             } else {
+                 maxPinnedIndex = items.lastIndex(where: { $0.pinnedToTop })
+             }
+@@ -518,12 +647,21 @@ final class GiftsListView: UIView {
+         let optionWidth = (params.size.width - itemsSideInset * 2.0 - optionSpacing * CGFloat(itemsInRow - 1)) / CGFloat(itemsInRow)
+         
+         let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
++        
++        self.dgLoadTilesIfNeeded()
++        var dgFrames: [CGRect] = []
++        if !self.dgTiles.isEmpty && !self.isCollection && !self.isReordering && !self.canSelect && itemsInRow >= 2 && itemsInRow == defaultItemsInRow {
++            dgFrames = self.dgDenseFrames(products: starsProducts, columns: itemsInRow, origin: CGPoint(x: itemsSideInset, y: topInset), itemSize: starsOptionSize, spacing: optionSpacing)
++        }
+                     
+         var validIds: [AnyHashable] = []
+         var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)
+         
+         var index: Int32 = 0
+         for product in starsProducts {
++            if Int(index) < dgFrames.count {
++                itemFrame = dgFrames[Int(index)]
++            }
+             var isVisible = false
+             if visibleBounds.intersects(itemFrame) {
+                 isVisible = true
+@@ -796,7 +934,7 @@ final class GiftsListView: UIView {
+                         )
+                     ),
+                     environment: {},
+-                    containerSize: starsOptionSize
++                    containerSize: itemFrame.size
+                 )
+                 if let itemView = visibleItem.view {
+                     if itemView.superview == nil {
+@@ -823,7 +961,7 @@ final class GiftsListView: UIView {
+                         itemView.layer.allowsGroupOpacity = true
+                     }
+                     
+-                    if self.isReordering && (product.pinnedToTop || self.isCollection) {
++                    if self.isReordering && (product.pinnedToTop || self.isCollection || self.dgReorderAll) {
+                         if itemView.layer.animation(forKey: "shaking_position") == nil {
+                             itemView.layer.addReorderingShaking()
+                         }
+@@ -867,6 +1005,9 @@ final class GiftsListView: UIView {
+         }
+         
+         var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
++        if let dgMaxY = dgFrames.map({ $0.maxY }).max() {
++            contentHeight = dgMaxY + 16.0
++        }
+         
+         let size = params.size
+         let sideInset = params.sideInset
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
+index ce92654c..8b9e1dff 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
+@@ -344,6 +344,11 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.giftsListView.endReordering()
+     }
+     
++    /// DeltaGram: reorder every gift of the own profile (the order is kept by deltament).
++    public func dgBeginReorderAll() {
++        self.giftsListView.dgBeginReorderAll()
++    }
++    
+     public func updateIsReordering(isReordering: Bool, animated: Bool) {
+         if self.isReordering != isReordering {
+             self.isReordering = isReordering
+@@ -1180,6 +1185,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                 })))
+             }
+             
++            if gift.pinnedToTop, self.peerId == self.context.account.peerId, case .all = self.currentCollection {
++                let currentTile = self.giftsListView.dgTile(for: gift)
++                for (size, title) in [(0, "Плитка 1×1 — обычная"), (1, "Плитка 2×1 — широкая"), (2, "Плитка 2×2 — большая")] {
++                    items.append(.action(ContextMenuActionItem(text: (currentTile == size ? "✓ " : "") + title, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/ReorderItems"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
++                        c?.dismiss(completion: {})
++                        self?.giftsListView.dgSetTile(gift: gift, size: size)
++                    })))
++                }
++            }
++            
+             if case let .unique(uniqueGift) = gift.gift, self.peerId == self.context.account.peerId {
+                 items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Wear, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/WearIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
+                     c?.dismiss(completion: { [weak self] in
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
 index 91b084cd..40ee1077 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
@@ -30212,7 +30528,7 @@ index 91b084cd..40ee1077 100644
      /// the business hours' and location's setup screens and their removal.
      case editPhoneNumber
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
-index 0d4c4466..c6fe77aa 100644
+index 0d4c4466..8904c519 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
 @@ -140,7 +140,7 @@ public func profileGiftFilters(_ current: Set<ProfileGiftFilter>, toggling filte
@@ -30224,13 +30540,16 @@ index 0d4c4466..c6fe77aa 100644
      var entries: [ProfileMenuEntry] = []
      if canManage {
          if isInAll {
-@@ -180,5 +180,12 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
+@@ -180,5 +180,15 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
              entries.append(.item(ProfileMenuItem(kind: .giftFilter(filter), action: .toggleGiftFilter(filter, only: false), isChecked: filters.contains(filter), keepsMenuOpen: true, longPressAction: .toggleGiftFilter(filter, only: true))))
          }
      }
 +    // DeltaGram: the account's own gifts, shown or hidden at once on the server.
 +    if isOwnProfile {
 +        entries.append(.separator)
++        if isInAll {
++            entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: "reorder_all"), action: .deltaGramGiftVisibility(mode: "reorder_all"))))
++        }
 +        for mode in ["hide_all", "show_all", "keep_black", "keep_black_onyx"] {
 +            entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: mode), action: .deltaGramGiftVisibility(mode: mode))))
 +        }
@@ -30338,14 +30657,17 @@ index 081ffcc1..b8889d08 100644
                  return
              }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
-index 58fa87d3..5d994fd0 100644
+index 58fa87d3..3f9e6dad 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
-@@ -297,6 +297,19 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
+@@ -297,6 +297,22 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_Reorder, icon: contextIcon("ReorderItems"), dismissesWithoutContent: false)
      case .deleteGiftCollection:
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_DeleteCollection, icon: contextIcon("Delete", destructive: true), dismissesWithoutContent: false)
 +    case let .deltaGramGiftVisibility(mode):
++        if mode == "reorder_all" {
++            return ProfileMenuItemAppearance(text: "Изменить расположение подарков", icon: contextIcon("ReorderItems"), dismissesWithoutContent: false)
++        }
 +        let text: String
 +        switch mode {
 +        case "hide_all":
@@ -30362,7 +30684,7 @@ index 58fa87d3..5d994fd0 100644
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_ShareCollection, icon: contextIcon("Forward"), dismissesWithoutContent: false)
      case .sortGiftsByValue:
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
-index 6419b882..022ecce4 100644
+index 6419b882..2204ca95 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
 @@ -12,6 +12,8 @@ import PeerInfoPaneNode
@@ -30374,16 +30696,20 @@ index 6419b882..022ecce4 100644
  
  /// The bar keys' menus and the media calendar (report K §2.1, §3.2–§3.3): Media's More (zoom, calendar, content), Gifts'
  /// Sort (sorting, filters, a collection's link), the calendar with its day previews, and the fast-scrolling tooltip.
-@@ -113,6 +115,8 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -113,6 +115,12 @@ final class ProfilePaneMenus: ProfileActionHandler {
              (self.currentPaneNode as? PeerInfoStoryPaneNode)?.presentDeleteCurrentStoryFolder()
          case let .deleteGiftCollection(id):
              (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.deleteCollection(id: id)
 +        case let .deltaGramGiftVisibility(mode):
-+            self.updateDeltaGramGiftVisibility(mode: mode)
++            if mode == "reorder_all" {
++                (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.dgBeginReorderAll()
++            } else {
++                self.updateDeltaGramGiftVisibility(mode: mode)
++            }
          default:
              return false
          }
-@@ -355,6 +359,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -355,6 +363,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
              canManage = true
          }
          let isCollection = giftsContext.collectionId != nil
@@ -30391,7 +30717,7 @@ index 6419b882..022ecce4 100644
          let menuState: Signal<(ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool), NoError> = giftsContext.state
          |> map { state -> (ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool) in
              // Reorder: pinned gifts, or a collection (PGM:37-47).
-@@ -367,7 +372,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -367,7 +376,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
          |> deliverOnMainQueue
          |> map { [weak self] (filter: ProfileGiftsContext.Filters, sorting: ProfileGiftsContext.Sorting, canReorder: Bool) -> [ProfileMenuEntry] in
              self?.currentGiftFilter = filter
@@ -30400,7 +30726,7 @@ index 6419b882..022ecce4 100644
          }
          // A touch outside the menu only dismisses it, on the bar too: the key does not open the menu again.
          self.barMenu = self.menuPresenter?.present(entries, tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: { _, _ in
-@@ -375,6 +380,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -375,6 +384,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
          }, dismissed: {})
      }
  
