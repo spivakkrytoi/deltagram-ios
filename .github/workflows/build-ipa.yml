@@ -149,6 +149,28 @@ jobs:
           retention-days: 30
           compression-level: 0
 
+      # Function addresses of this build: crash reports hold only offsets.
+      - name: Symbol map
+        continue-on-error: true
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/symbols"
+          cd "$SOURCE_DIR"
+          find -L bazel-bin/Telegram bazel-out/applebin_ios-ios_arm64*/bin/Telegram -maxdepth 4 -path '*.dSYM/Contents/Resources/DWARF/*' -type f 2>/dev/null | sort -u | while read -r file; do
+            name="$(basename "$file")"
+            [ -e "$GITHUB_WORKSPACE/symbols/$name.txt.gz" ] && continue
+            { dwarfdump --uuid "$file"; nm -n -U "$file"; } | gzip > "$GITHUB_WORKSPACE/symbols/$name.txt.gz"
+          done
+          ls -la "$GITHUB_WORKSPACE/symbols"
+
+      - name: Upload symbol map
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbols-${{ env.BUILD_NUMBER }}
+          path: symbols/*.gz
+          if-no-files-found: ignore
+          retention-days: 90
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
