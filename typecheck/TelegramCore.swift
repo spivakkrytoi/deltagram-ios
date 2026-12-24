@@ -40,7 +40,7 @@ public enum DeltaGramKeepDeleted { public static let defaultsKey = "k"; public s
 public enum StarGift { public final class UniqueGift { public let number: Int32 = 0; public let slug: String = "" } }
 public struct WallpaperSettings { public init() {} }
 public enum TelegramWallpaper: Equatable { case color(UInt32) }
-public struct ValueBoxKey: Hashable {}
+public struct ValueBoxKey: Hashable { public init() {} }
 public struct PreferencesEntry { public func get<T: Decodable>(_ type: T.Type) -> T? { nil } }
 public struct AccountSharedDataView<Types> { public let entries: [ValueBoxKey: PreferencesEntry] }
 public struct TelegramAccountManagerTypes {}
