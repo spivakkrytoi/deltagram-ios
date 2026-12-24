@@ -30197,7 +30197,7 @@ index 00000000..2eba5f72
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramMusicController.swift b/submodules/DeltaGramUI/Sources/DeltaGramMusicController.swift
 new file mode 100644
-index 00000000..f03b69c6
+index 00000000..29d4881a
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramMusicController.swift
 @@ -0,0 +1,642 @@
@@ -30429,7 +30429,7 @@ index 00000000..f03b69c6
 +    private var items: [DeltaGramTrack] = []
 +    private var isShowingQueue = false
 +    private var requestGeneration = 0
-+    private var searchTimer: Timer?
++    private var searchTimer: Foundation.Timer?
 +    private var chatDisposable: Disposable?
 +    private var observer: NSObjectProtocol?
 +
@@ -30480,7 +30480,7 @@ index 00000000..f03b69c6
 +        self.miniPlayer.toggle = {
 +            DeltaGramMusicPlayer.shared.toggle(context: context)
 +        }
-+        self.miniPlayer.next = {
++        self.miniPlayer.nextTrack = {
 +            DeltaGramMusicPlayer.shared.next(context: context)
 +        }
 +        self.miniPlayer.close = {
@@ -30650,7 +30650,7 @@ index 00000000..f03b69c6
 +
 +    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
 +        self.searchTimer?.invalidate()
-+        self.searchTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false, block: { [weak self] _ in
++        self.searchTimer = Foundation.Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false, block: { [weak self] _ in
 +            self?.modeChanged()
 +        })
 +    }
@@ -30772,7 +30772,7 @@ index 00000000..f03b69c6
 +
 +private final class DeltaGramMiniPlayerView: UIView {
 +    var toggle: (() -> Void)?
-+    var next: (() -> Void)?
++    var nextTrack: (() -> Void)?
 +    var close: (() -> Void)?
 +
 +    private let titleLabel = UILabel()
@@ -30836,7 +30836,7 @@ index 00000000..f03b69c6
 +    }
 +
 +    @objc private func nextPressed() {
-+        self.next?()
++        self.nextTrack?()
 +    }
 +
 +    @objc private func closePressed() {
