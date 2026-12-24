@@ -1,0 +1,35 @@
+# A quick compile check of DeltaGram's own UIKit screens against stand-ins for Telegram's modules (typecheck/*.swift):
+# minutes instead of the hours of the full build.
+name: Typecheck DeltaGram screens
+on:
+  workflow_dispatch:
+  push:
+    branches: [ typecheck ]
+jobs:
+  typecheck:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Typecheck
+        run: |
+          set -e
+          mkdir -p src out && cd src && git init -q
+          git apply --whitespace=nowarn --include='submodules/DeltaGramUI/Sources/*' --include='submodules/TelegramCore/Sources/DeltaGram/DeltaGramPreferences.swift' ../patches/deltagram.patch
+          git remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git fetch -q --depth 1 --filter=blob:none origin "$(tr -d '[:space:]' < ../UPSTREAM_COMMIT)"
+          git checkout -q FETCH_HEAD -- submodules/SSignalKit/SwiftSignalKit
+          cd ..
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          module() { local name="$1"; shift; swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios16.0 -module-name "$name" -parse-as-library -emit-module -emit-module-path "out/$name.swiftmodule" -I out "$@"; }
+          module SwiftSignalKit $(find src/submodules/SSignalKit/SwiftSignalKit/Source -name '*.swift') 2>&1 | grep -v warning: | grep error: || true
+          module TelegramCore typecheck/TelegramCore.swift src/submodules/TelegramCore/Sources/DeltaGram/DeltaGramPreferences.swift
+          module TelegramAudio typecheck/TelegramAudio.swift
+          module TelegramUIPreferences typecheck/TelegramUIPreferences.swift
+          module AccountContext typecheck/AccountContext.swift
+          module Display typecheck/Display.swift
+          module AppBundle typecheck/AppBundle.swift
+          S=src/submodules/DeltaGramUI/Sources
+          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios16.0 -module-name DeltaGramUI -parse-as-library -typecheck -I out typecheck/Shims.swift \
+            $S/DeltaGramAPI.swift $S/DeltaGramRegistry.swift $S/DeltaGramBannerPicker.swift $S/DeltaGramFramePickerController.swift $S/DeltaGramFrameView.swift $S/DeltaGramCrashGuard.swift \
+            $S/DeltaGramSettingsController.swift $S/DeltaGramStyle.swift $S/DeltaGramCardSettingsController.swift $S/DeltaGramDomains.swift $S/DeltaGramRollController.swift $S/DeltaGramSoundCloud.swift $S/DeltaGramMusicController.swift
