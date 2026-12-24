@@ -35715,15 +35715,26 @@ index a4540347..f5824655 100644
      case sortGiftsByDate
      case giftFilter(ProfileGiftFilter)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift
-index d9038f8d..52ef2f15 100644
+index d9038f8d..db4fe9d6 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileRowInteractions.swift
-@@ -162,6 +162,8 @@ public func profileRowInteraction(_ row: ProfileInfoRow, context: ProfileRowCont
+@@ -91,6 +91,9 @@ private func menuItem(_ kind: ProfileMenuItemKind, _ action: ProfileAction) -> P
+ /// a non-contact too, entering an edit mode whose fields are disabled (slice 3a, Decision 8).
+ public func profileRowInteraction(_ row: ProfileInfoRow, context: ProfileRowContext) -> ProfileRowInteraction {
+     switch row {
++    case let .phone(phone, _) where phone == "Скрыто":
++        // DeltaGram: a number hidden by the client's own setting is neither copied nor dialled.
++        return ProfileRowInteraction(tap: .none, menu: context.isMyProfile ? [menuItem(.editPhone, .editPhoneNumber)] : [])
+     case let .phone(_, isAnonymous) where context.isMyProfile:
+         // My Profile (OPH:87-145): Edit (the change-number flow) and Copy, no calls.
+         return ProfileRowInteraction(
+@@ -162,6 +165,9 @@ public func profileRowInteraction(_ row: ProfileInfoRow, context: ProfileRowCont
          return ProfileRowInteraction(tap: .none, menu: menu)
      case .fakeWarning, .scamWarning, .fakeBotWarning, .scamBotWarning:
          return ProfileRowInteraction(tap: .none, menu: [])
 +    case let .dgUserId(id):
-+        return ProfileRowInteraction(tap: .perform(.copyLink(id)), menu: [])
++        // DeltaGram: without the data center that may follow the ID.
++        return ProfileRowInteraction(tap: .perform(.copyLink(String(id.prefix(while: { $0 != " " })))), menu: [])
      case .businessHours:
          // My Profile's Edit and Remove (BIZ:40-83): Remove's submenu confirms.
          if context.isMyProfile {
