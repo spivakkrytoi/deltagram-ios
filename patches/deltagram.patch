@@ -26143,10 +26143,10 @@ index 00000000..2984d541
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramCardStickersController.swift b/submodules/DeltaGramUI/Sources/DeltaGramCardStickersController.swift
 new file mode 100644
-index 00000000..1073ff7d
+index 00000000..0199d390
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramCardStickersController.swift
-@@ -0,0 +1,707 @@
+@@ -0,0 +1,720 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -26554,7 +26554,7 @@ index 00000000..1073ff7d
 +        // As in Telegram, the gift just stuck gives the card its background.
 +        stickers = stickers.map { $0.withStyle(nil) }
 +        stickers.append(sticker.withStyle(sticker.giftStyle))
-+        self.selectedAddress = item.address
++        self.selectedAddress = sticker.gift.address
 +        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 +        self.change(stickers)
 +        self.updateVisibleCells()
@@ -26677,6 +26677,17 @@ index 00000000..1073ff7d
 +        }
 +    }
 +
++    // MARK: - Addresses
++
++    /// A sticker's gift has its address in the raw form ("0:…"), the gift list and the server use the friendly one.
++    private static func stickerAddress(_ item: WalletNftItem) -> String {
++        return WalletContext.Collectible(nft: item).address
++    }
++
++    private static func serverAddress(_ sticker: WalletContext.CardSticker) -> String {
++        return sticker.gift.nft?.address ?? sticker.gift.address
++    }
++
 +    // MARK: - Saving
 +
 +    private func scheduleSave() {
@@ -26697,10 +26708,10 @@ index 00000000..1073ff7d
 +        self.hasChanges = false
 +        self.isSaving = true
 +        let stickers = self.look.stickers
-+        let background = stickers.last(where: { $0.style != nil })?.gift.address
++        let background = stickers.last(where: { $0.style != nil }).map { DeltaGramCardStickersController.serverAddress($0) }
 +        let wallet = self.context.engine.wallet
 +        // The request outlives the screen: closing it right after a change must not lose the change.
-+        let _ = (wallet.setCardStickers(stickers.map { $0.serverSticker }, backgroundNftAddress: background)
++        let _ = (wallet.setCardStickers(stickers.map { WalletCard.InputSticker(coordinates: $0.serverSticker.coordinates, nftAddress: DeltaGramCardStickersController.serverAddress($0)) }, backgroundNftAddress: background)
 +        |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
 +            let _ = wallet.refreshCard().startStandalone()
 +            guard let self else {
@@ -26752,8 +26763,9 @@ index 00000000..1073ff7d
 +            return
 +        }
 +        let item = self.gifts[indexPath.item]
-+        if self.look.stickers.contains(where: { $0.gift.address == item.address }) {
-+            self.remove(address: item.address)
++        let address = DeltaGramCardStickersController.stickerAddress(item)
++        if self.look.stickers.contains(where: { $0.gift.address == address }) {
++            self.remove(address: address)
 +        } else {
 +            self.add(item)
 +        }
@@ -26768,7 +26780,8 @@ index 00000000..1073ff7d
 +            media = WalletGiftStickerMedia(context: self.context, gift: WalletContext.Collectible(nft: item), modelFile: nil)
 +            self.thumbnails.setObject(media, forKey: key)
 +        }
-+        cell.set(media: media, isOnCard: self.look.stickers.contains(where: { $0.gift.address == item.address }))
++        let address = DeltaGramCardStickersController.stickerAddress(item)
++        cell.set(media: media, isOnCard: self.look.stickers.contains(where: { $0.gift.address == address }))
 +    }
 +
 +    private func updateVisibleCells() {
@@ -27391,10 +27404,10 @@ index 00000000..dea57050
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramEventController.swift b/submodules/DeltaGramUI/Sources/DeltaGramEventController.swift
 new file mode 100644
-index 00000000..7c4f4261
+index 00000000..cad2ee64
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramEventController.swift
-@@ -0,0 +1,1325 @@
+@@ -0,0 +1,1326 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -28059,7 +28072,7 @@ index 00000000..7c4f4261
 +        self.stack.addArrangedSubview(self.countdownLabel)
 +
 +        // Wheel card.
-+        let wheelCard = DeltaGramEventView.card()
++        let (wheelCardView, wheelCard) = DeltaGramEventView.card()
 +        wheelCard.addArrangedSubview(DeltaGramEventView.label("Колесо фортуны", size: 19.0, weight: .bold, color: .white))
 +        wheelCard.addArrangedSubview(DeltaGramEventView.label("Одна прокрутка в день: от 1000 до 10000 ★, от 100 до 300 GRAM или редкая Chrome обводка для аватарки", size: 14.0, weight: .regular, color: eventDim))
 +        self.wheel.heightAnchor.constraint(equalToConstant: 320.0).isActive = true
@@ -28077,10 +28090,10 @@ index 00000000..7c4f4261
 +        self.wheelHint.textAlignment = .center
 +        self.wheelHint.numberOfLines = 0
 +        wheelCard.addArrangedSubview(self.wheelHint)
-+        self.stack.addArrangedSubview(wheelCard.superview!)
++        self.stack.addArrangedSubview(wheelCardView)
 +
 +        // Advent card.
-+        let adventCard = DeltaGramEventView.card()
++        let (adventCardView, adventCard) = DeltaGramEventView.card()
 +        adventCard.addArrangedSubview(DeltaGramEventView.label("Адвент-календарь", size: 19.0, weight: .bold, color: .white))
 +        self.adventProgress.font = UIFont.systemFont(ofSize: 14.0)
 +        self.adventProgress.textColor = eventDim
@@ -28093,10 +28106,10 @@ index 00000000..7c4f4261
 +            self?.claim(day)
 +        }
 +        adventCard.addArrangedSubview(self.advent)
-+        self.stack.addArrangedSubview(adventCard.superview!)
++        self.stack.addArrangedSubview(adventCardView)
 +
 +        // Switches.
-+        let prefsCard = DeltaGramEventView.card()
++        let (prefsCardView, prefsCard) = DeltaGramEventView.card()
 +        prefsCard.addArrangedSubview(DeltaGramEventView.label("Зимнее оформление", size: 19.0, weight: .bold, color: .white))
 +        self.snowChatsSwitch.isOn = DeltaGramEventSettings.snowInChats
 +        self.snowChatsSwitch.onTintColor = eventIce
@@ -28106,7 +28119,7 @@ index 00000000..7c4f4261
 +        self.snowTabSwitch.onTintColor = eventIce
 +        self.snowTabSwitch.addTarget(self, action: #selector(self.snowTabChanged), for: .valueChanged)
 +        prefsCard.addArrangedSubview(DeltaGramEventView.switchRow(title: "Снег на этой вкладке", subtitle: "Можно выключить, если мешает", control: self.snowTabSwitch))
-+        self.stack.addArrangedSubview(prefsCard.superview!)
++        self.stack.addArrangedSubview(prefsCardView)
 +
 +        let rules = DeltaGramEventView.label("Призы выдаёт сервер, результат честный и не зависит от анимации. Ивент идёт до 15 января. 31 декабря в адвенте ждёт подарок «Снежный шар 2027»: его можно улучшить за 1000 ★, но нельзя передать или продать.", size: 12.0, weight: .regular, color: eventDim)
 +        rules.textAlignment = .center
@@ -28150,8 +28163,9 @@ index 00000000..7c4f4261
 +        return label
 +    }
 +
-+    /// A rounded translucent card; returns its inner vertical stack (`superview` is the card).
-+    private static func card() -> UIStackView {
++    /// A rounded translucent card and its inner vertical stack. Both are returned: a view does not keep its superview
++    /// alive, so with the stack alone the card was freed here and the caller's `superview!` crashed.
++    private static func card() -> (UIView, UIStackView) {
 +        let card = UIView()
 +        card.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
 +        card.layer.cornerRadius = 22.0
@@ -28168,7 +28182,7 @@ index 00000000..7c4f4261
 +            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16.0),
 +            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16.0),
 +        ])
-+        return inner
++        return (card, inner)
 +    }
 +
 +    private static func switchRow(title: String, subtitle: String, control: UISwitch) -> UIView {
@@ -30871,6 +30885,21 @@ index 17aad0b7..80131230 100644
      }
      
      public init(engine: NetworkEngineKind) {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
+index f7ed35f1..50d60964 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
+@@ -606,7 +606,9 @@ private final class StarsContextImpl {
+         }
+         self.previousLoadTimestamp = currentTimestamp
+         
+-        self.disposable.set((_internal_requestStarsState(account: self.account, peerId: self.peerId, ton: self.ton, mode: .all, subscriptionId: nil, offset: nil, limit: 5)
++        // DeltaGram: the server's `payments.getStarsStatus` has the balance only, and the Stars and GRAM screens hide
++        // their history when this first state has none. The first page of the transactions carries both.
++        self.disposable.set((_internal_requestStarsState(account: self.account, peerId: self.peerId, ton: self.ton, mode: .all, subscriptionId: nil, offset: "", limit: 5)
+         |> deliverOnMainQueue).start(next: { [weak self] status in
+             guard let self else {
+                 return
 diff --git a/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift b/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift
 index 892a0954..94e0f222 100644
 --- a/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift
