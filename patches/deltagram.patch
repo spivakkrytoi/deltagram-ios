@@ -35381,10 +35381,10 @@ index 3310326a..90621531 100644
      ],
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift
 new file mode 100644
-index 00000000..953fa5d1
+index 00000000..12f5714b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,583 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -35455,6 +35455,18 @@ index 00000000..953fa5d1
 +            return false
 +        }
 +        return canDelete(gift)
++    }
++    
++    /// Only offers are possible for the gifts of another user.
++    static func canOffer(to peerId: EnginePeer.Id, accountPeerId: EnginePeer.Id) -> Bool {
++        return peerId.namespace == Namespaces.Peer.CloudUser && peerId != accountPeerId
++    }
++    
++    static func canOffer(_ gift: Gift, peerId: EnginePeer.Id) -> Bool {
++        guard case let .unique(uniqueGift) = gift.gift, canDelete(gift) else {
++            return false
++        }
++        return uniqueGift.owner?.peerId == peerId && (uniqueGift.minOfferStars ?? 0) > 0
 +    }
 +    
 +    static func countText(_ count: Int) -> String {
@@ -35662,6 +35674,90 @@ index 00000000..953fa5d1
 +        self.parentController?.push(controller)
 +    }
 +    
++    // MARK: Offer
++    
++    func offer(_ selected: [Gift]) {
++        let gifts = selected.filter { DeltaGramGiftBatch.canOffer($0, peerId: self.peerId) }
++        var dearest: StarGift.UniqueGift?
++        for gift in gifts {
++            if case let .unique(uniqueGift) = gift.gift, (uniqueGift.minOfferStars ?? 0) > (dearest?.minOfferStars ?? 0) {
++                dearest = uniqueGift
++            }
++        }
++        guard let dearest else {
++            return
++        }
++        let _ = (self.context.engine.data.get(
++            TelegramEngine.EngineData.Item.Peer.Peer(id: self.peerId),
++            TelegramEngine.EngineData.Item.Peer.SendPaidMessageStars(id: self.peerId)
++        )
++        |> deliverOnMainQueue).startStandalone(next: { peer, paidMessageStars in
++            guard let peer else {
++                return
++            }
++            let shownGift = gifts.count > 1 ? dearest.dgWithTitle("каждый из \(gifts.count) выбранных NFT, например \(dearest.title)") : dearest
++            let controller = self.context.sharedContext.makeStarsWithdrawalScreen(context: self.context, subject: .starGiftOffer(peer: peer, gift: shownGift, completion: { price, duration in
++                // The price screen is closing now.
++                Queue.mainQueue().after(0.35, {
++                    self.confirmOffer(gifts, selectedCount: selected.count, peer: peer, price: price, duration: duration, fee: max(0, paidMessageStars?.value ?? 0))
++                })
++            }))
++            self.parentController?.push(controller)
++        })
++    }
++    
++    private func confirmOffer(_ gifts: [Gift], selectedCount: Int, peer: EnginePeer, price: CurrencyAmount, duration: Int32, fee: Int64) {
++        let count = Int64(gifts.count)
++        let priceText: (Int64) -> String = { count in
++            switch price.currency {
++            case .stars:
++                return "\(price.amount.value * count) ★"
++            case .ton:
++                return "\(Double(price.amount.value * count) / 1000000000.0) TON"
++            }
++        }
++        var stars = fee * count
++        switch price.currency {
++        case .stars:
++            stars += price.amount.value * count
++        case .ton:
++            if let balance = self.context.tonContext?.currentState?.balance, balance.value < price.amount.value * count {
++                self.toast("Не хватает TON: нужно \(priceText(count)).")
++                return
++            }
++        }
++        if stars > 0, let balance = self.context.starsContext?.currentState?.balance, balance.value < stars {
++            self.toast("Не хватает звёзд: нужно \(stars) ★, на балансе \(balance.value) ★.")
++            return
++        }
++        let presentationData = self.presentationData
++        let name = peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
++        var text = "Предложить \(name) по \(priceText(1)) за каждый из выбранных NFT (\(DeltaGramGiftBatch.countText(gifts.count)))?"
++        text += "\n\nВсего: \(priceText(count)). Они спишутся сразу и вернутся, если предложение отклонят или на него не ответят за \(duration / 3600) ч."
++        if fee > 0 {
++            text += "\n\nПлата за сообщения: \(fee * count) ★."
++        }
++        text += self.skippedText(total: selectedCount, count: gifts.count, reason: "на них нельзя сделать предложение.")
++        self.ask(title: "Предложить цену", text: text, action: "Отправить", completion: {
++            self.run(gifts, title: "Предложения отправлены", step: { gift, _, completion in
++                guard case let .unique(uniqueGift) = gift.gift else {
++                    completion(.failed)
++                    return
++                }
++                let _ = (self.context.engine.payments.sendStarGiftOffer(peerId: peer.id, slug: uniqueGift.slug, amount: price, duration: duration, allowPaidStars: fee > 0 ? fee : nil)
++                |> deliverOnMainQueue).startStandalone(error: { _ in
++                    completion(.failed)
++                }, completed: {
++                    completion(.done)
++                })
++            })
++            Queue.mainQueue().after(2.5, {
++                self.context.starsContext?.load(force: true)
++                self.context.tonContext?.load(force: true)
++            })
++        })
++    }
++    
 +    // MARK: Pin
 +    
 +    func pin(_ selected: [Gift], pin: Bool, pinned: [StarGiftReference], limit: Int) {
@@ -35702,6 +35798,7 @@ index 00000000..953fa5d1
 +        case sell
 +        case pin
 +        case delete
++        case offer
 +    }
 +    
 +    static let height: CGFloat = 108.0
@@ -35714,8 +35811,10 @@ index 00000000..953fa5d1
 +    private var labels: [UILabel] = []
 +    private let action: (Action) -> Void
 +    private var isBusy = false
++    private let foreign: Bool
 +    
-+    init(action: @escaping (Action) -> Void) {
++    init(foreign: Bool, action: @escaping (Action) -> Void) {
++        self.foreign = foreign
 +        self.action = action
 +        
 +        super.init(frame: CGRect())
@@ -35742,7 +35841,10 @@ index 00000000..953fa5d1
 +            self.addSubview(button)
 +        }
 +        
-+        for (action, title) in [(Action.transfer, "Передать"), (Action.sell, "Продать"), (Action.pin, "Закрепить"), (Action.delete, "Удалить")] {
++        let actions: [(Action, String)] = foreign
++            ? [(.offer, "Предложить цену")]
++            : [(.transfer, "Передать"), (.sell, "Продать"), (.pin, "Закрепить"), (.delete, "Удалить")]
++        for (action, title) in actions {
 +            let button = UIControl()
 +            button.tag = action.rawValue
 +            button.isAccessibilityElement = true
@@ -35778,7 +35880,7 @@ index 00000000..953fa5d1
 +        self.action(action)
 +    }
 +    
-+    func update(theme: PresentationTheme, gifts: [ProfileGiftsContext.State.StarGift], accountPeerId: EnginePeer.Id, canPin: Bool, busyText: String?) {
++    func update(theme: PresentationTheme, gifts: [ProfileGiftsContext.State.StarGift], peerId: EnginePeer.Id, accountPeerId: EnginePeer.Id, canPin: Bool, busyText: String?) {
 +        self.isBusy = busyText != nil
 +        self.backgroundColor = theme.list.itemBlocksBackgroundColor
 +        self.titleLabel.textColor = theme.list.itemPrimaryTextColor
@@ -35786,6 +35888,15 @@ index 00000000..953fa5d1
 +        self.closeButton.setTitleColor(theme.list.itemAccentColor, for: .normal)
 +        self.allButton.setTitleColor(theme.list.itemAccentColor, for: .normal)
 +        self.allButton.alpha = self.isBusy ? 0.4 : 1.0
++        
++        if self.foreign {
++            let isEnabled = !self.isBusy && gifts.contains(where: { DeltaGramGiftBatch.canOffer($0, peerId: peerId) })
++            self.icons[0].image = generateTintedImage(image: UIImage(bundleImageName: "Premium/Collectible/Sell"), color: theme.list.itemAccentColor)
++            self.labels[0].textColor = theme.list.itemAccentColor
++            self.buttons[0].isEnabled = isEnabled
++            self.buttons[0].alpha = isEnabled ? 1.0 : 0.35
++            return
++        }
 +        
 +        let unpin = DeltaGramGiftSelectBar.isUnpin(gifts)
 +        self.labels[2].text = unpin ? "Открепить" : "Закрепить"
@@ -35826,71 +35937,79 @@ index 00000000..953fa5d1
 +        }
 +    }
 +}
++
++private extension StarGift.UniqueGift {
++    /// The price screen names one gift: here it names all the selected ones.
++    func dgWithTitle(_ title: String) -> StarGift.UniqueGift {
++        return StarGift.UniqueGift(
++            id: self.id,
++            giftId: self.giftId,
++            title: title,
++            number: self.number,
++            slug: self.slug,
++            owner: self.owner,
++            attributes: self.attributes,
++            availability: self.availability,
++            giftAddress: self.giftAddress,
++            resellAmounts: self.resellAmounts,
++            resellForTonOnly: self.resellForTonOnly,
++            releasedBy: self.releasedBy,
++            valueAmount: self.valueAmount,
++            valueCurrency: self.valueCurrency,
++            valueUsdAmount: self.valueUsdAmount,
++            flags: self.flags,
++            themePeerId: self.themePeerId,
++            peerColor: self.peerColor,
++            hostPeerId: self.hostPeerId,
++            minOfferStars: self.minOfferStars,
++            minOfferNanotons: self.minOfferNanotons,
++            feeBps: self.feeBps,
++            craftChancePermille: self.craftChancePermille
++        )
++    }
++}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift
 new file mode 100644
-index 00000000..be59ad27
+index 00000000..b8152d3d
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,158 @@
 +import Foundation
 +import UIKit
 +
-+/// DeltaGram: a deleted gift crumbles into dust that falls, slides down the slopes and piles up on the other grains.
-+/// The same algorithm as in the desktop (deltagram_dust_sim.h) and Android (DeltagramGiftDust.java) clients.
++/// DeltaGram: a deleted gift melts and flows down over the other gifts, see `DeltaGramLiquidSim`.
 +final class DeltaGramGiftDustView: UIView {
-+    private struct Grain {
-+        var x: Float
-+        var y: Float
-+        var vx: Float
-+        var vy: Float
-+        var wait: Float
-+        var fade: Float
-+        var color: UInt32
-+        var settled: Bool
-+    }
-+    
 +    private static weak var current: DeltaGramGiftDustView?
 +    
-+    private static let grainSize: CGFloat = 2.0
-+    private static let scale = 2
-+    private static let gravity: Float = 900.0
-+    private static let maxSpeed: Float = 620.0
-+    private static let hold: Float = 0.7
-+    private static let fadeDuration: Float = 0.7
-+    
-+    private let columns: Int
-+    private let rows: Int
-+    private var occupied: [Bool]
++    private let sim: DeltaGramLiquidSim
 +    private var pixels: [UInt32]
-+    private var grains: [Grain] = []
-+    private var moving = 0
-+    private var rest: Float = 0.0
++    private let liquidLayer = CALayer()
++    private var cards: () -> [CGRect] = { return [] }
++    private var melting = 0
 +    private var lastTimestamp: CFTimeInterval = 0.0
 +    private var displayLink: CADisplayLink?
-+    private var seed: UInt32 = 0x9E3779B9
 +    
-+    /// `area`: where the dust may fall, in the window's coordinates.
-+    static func play(view: UIView, area: CGRect, window: UIWindow) {
++    /// `area`: where the liquid may flow, `cards`: the other gifts, asked for on every frame. In the window's coordinates.
++    static func play(view: UIView, area: CGRect, window: UIWindow, radius: CGFloat, cards: @escaping () -> [CGRect]) {
 +        let area = area.integral
 +        guard area.width >= 8.0, area.height >= 8.0, !view.bounds.isEmpty else {
 +            return
 +        }
-+        let width = max(1, Int(view.bounds.width / grainSize))
-+        let height = max(1, Int(view.bounds.height / grainSize))
-+        var colors = [UInt32](repeating: 0, count: width * height)
-+        let format = UIGraphicsImageRendererFormat()
-+        format.scale = 1.0
-+        format.opaque = false
-+        let snapshot = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
-+            view.drawHierarchy(in: CGRect(x: 0.0, y: 0.0, width: CGFloat(width), height: CGFloat(height)), afterScreenUpdates: false)
++        let picture = UIGraphicsImageRenderer(size: view.bounds.size).image { _ in
++            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
 +        }
-+        guard let image = snapshot.cgImage else {
++        guard let image = picture.cgImage else {
 +            return
 +        }
++        let spacing = CGFloat(DeltaGramLiquidSim.spacing)
++        let width = max(1, Int(view.bounds.width / spacing))
++        let height = max(1, Int(view.bounds.height / spacing))
++        var colors = [UInt32](repeating: 0, count: width * height)
 +        let drawn = colors.withUnsafeMutableBytes { buffer -> Bool in
 +            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: DeltaGramGiftDustView.bitmapInfo) else {
 +                return false
 +            }
++            context.interpolationQuality = .high
 +            context.draw(image, in: CGRect(x: 0.0, y: 0.0, width: CGFloat(width), height: CGFloat(height)))
 +            return true
 +        }
@@ -35907,8 +36026,10 @@ index 00000000..be59ad27
 +            window.addSubview(dustView)
 +            DeltaGramGiftDustView.current = dustView
 +        }
++        dustView.cards = cards
++        dustView.sim.radius = Float(radius)
 +        let origin = view.convert(CGPoint(), to: window)
-+        dustView.add(colors: colors, width: width, height: height, left: Int((origin.x - area.minX) / grainSize), top: Int((origin.y - area.minY) / grainSize))
++        dustView.add(picture: picture, colors: colors, width: width, height: height, position: CGPoint(x: origin.x - area.minX, y: origin.y - area.minY))
 +    }
 +    
 +    private static var bitmapInfo: UInt32 {
@@ -35916,10 +36037,8 @@ index 00000000..be59ad27
 +    }
 +    
 +    private init(area: CGRect) {
-+        self.columns = max(1, Int(area.width / DeltaGramGiftDustView.grainSize))
-+        self.rows = max(1, Int(area.height / DeltaGramGiftDustView.grainSize))
-+        self.occupied = [Bool](repeating: false, count: self.columns * self.rows)
-+        self.pixels = [UInt32](repeating: 0, count: self.columns * self.rows * DeltaGramGiftDustView.scale * DeltaGramGiftDustView.scale)
++        self.sim = DeltaGramLiquidSim(width: Int(area.width), height: Int(area.height))
++        self.pixels = [UInt32](repeating: 0, count: self.sim.width * self.sim.height)
 +        
 +        super.init(frame: area)
 +        
@@ -35927,9 +36046,11 @@ index 00000000..be59ad27
 +        self.accessibilityElementsHidden = true
 +        self.backgroundColor = nil
 +        self.isOpaque = false
-+        self.layer.magnificationFilter = .nearest
-+        self.layer.contentsGravity = .resize
++        self.clipsToBounds = true
 +        self.layer.zPosition = 1000.0
++        self.liquidLayer.frame = CGRect(x: 0.0, y: 0.0, width: CGFloat(self.sim.width), height: CGFloat(self.sim.height))
++        self.liquidLayer.contentsGravity = .resize
++        self.layer.addSublayer(self.liquidLayer)
 +    }
 +    
 +    required init?(coder: NSCoder) {
@@ -35952,30 +36073,21 @@ index 00000000..be59ad27
 +        }
 +    }
 +    
-+    private func add(colors: [UInt32], width: Int, height: Int, left: Int, top: Int) {
-+        self.grains.reserveCapacity(self.grains.count + width * height)
-+        for row in 0 ..< height {
-+            for column in 0 ..< width {
-+                let color = colors[row * width + column]
-+                let x = left + column
-+                let y = top + row
-+                if (color >> 24) < 40 || x < 0 || x >= self.columns || y < 0 || y >= self.rows {
-+                    continue
-+                }
-+                self.grains.append(Grain(
-+                    x: Float(x) + 0.5,
-+                    y: Float(y) + 0.5,
-+                    vx: (self.random() - 0.5) * 90.0,
-+                    vy: -self.random() * 110.0,
-+                    wait: 0.45 * Float(column) / Float(width) + 0.3 * self.random(),
-+                    fade: self.random(),
-+                    color: color,
-+                    settled: false
-+                ))
-+                self.moving += 1
-+            }
-+        }
-+        self.rest = 0.0
++    private func add(picture: UIImage, colors: [UInt32], width: Int, height: Int, position: CGPoint) {
++        self.sim.add(colors: colors, width: width, height: height, left: Float(position.x), top: Float(position.y))
++        
++        // The sharp picture turns into the liquid smoothly.
++        let pictureView = UIImageView(image: picture)
++        pictureView.frame = CGRect(origin: position, size: picture.size)
++        self.addSubview(pictureView)
++        self.melting += 1
++        UIView.animate(withDuration: 0.18, animations: {
++            pictureView.alpha = 0.0
++        }, completion: { [weak self] _ in
++            pictureView.removeFromSuperview()
++            self?.melting -= 1
++        })
++        
 +        self.render()
 +        if self.displayLink == nil {
 +            let displayLink = CADisplayLink(target: LinkTarget(view: self), selector: #selector(LinkTarget.tick(_:)))
@@ -35987,16 +36099,13 @@ index 00000000..be59ad27
 +    private func tick(timestamp: CFTimeInterval) {
 +        let dt = self.lastTimestamp == 0.0 ? Float(0.016) : Float(min(timestamp - self.lastTimestamp, 0.05))
 +        self.lastTimestamp = timestamp
-+        if self.moving > 0 {
-+            for i in 0 ..< self.grains.count {
-+                if !self.grains[i].settled {
-+                    self.move(i, dt)
-+                }
-+            }
-+        } else {
-+            self.rest += dt
++        
++        let origin = self.frame.origin
++        self.sim.cards = self.cards().map { card in
++            return DeltaGramLiquidSim.Card(left: Float(card.minX - origin.x), top: Float(card.minY - origin.y), right: Float(card.maxX - origin.x), bottom: Float(card.maxY - origin.y))
 +        }
-+        if self.rest >= DeltaGramGiftDustView.hold + DeltaGramGiftDustView.fadeDuration {
++        let more = self.sim.step(dt)
++        if !more && self.melting <= 0 {
 +            self.displayLink?.invalidate()
 +            self.displayLink = nil
 +            self.removeFromSuperview()
@@ -36005,122 +36114,21 @@ index 00000000..be59ad27
 +        self.render()
 +    }
 +    
-+    private func random() -> Float {
-+        self.seed ^= self.seed << 13
-+        self.seed ^= self.seed >> 17
-+        self.seed ^= self.seed << 5
-+        return Float(self.seed & 0xFFFFFF) / Float(0x1000000)
-+    }
-+    
-+    private func isBusy(_ x: Int, _ y: Int) -> Bool {
-+        if x < 0 || x >= self.columns || y >= self.rows {
-+            return true
-+        }
-+        return y >= 0 && self.occupied[y * self.columns + x]
-+    }
-+    
-+    private func settle(_ grain: inout Grain, _ x: Int, _ y: Int) {
-+        var y = y
-+        while y > 0 && self.isBusy(x, y) {
-+            y -= 1
-+        }
-+        grain.x = Float(x) + 0.5
-+        grain.y = Float(y) + 0.5
-+        grain.settled = true
-+        if y >= 0 {
-+            self.occupied[y * self.columns + x] = true
-+        }
-+        self.moving -= 1
-+    }
-+    
-+    private func move(_ index: Int, _ dt: Float) {
-+        var grain = self.grains[index]
-+        defer {
-+            self.grains[index] = grain
-+        }
-+        if grain.wait > 0.0 {
-+            grain.wait -= dt
-+            return
-+        }
-+        grain.vy = min(grain.vy + DeltaGramGiftDustView.gravity * dt, DeltaGramGiftDustView.maxSpeed)
-+        grain.vx *= max(0.0, 1.0 - 1.6 * dt)
-+        grain.x += grain.vx * dt
-+        let maxX = Float(self.columns) - 0.5
-+        if grain.x < 0.5 {
-+            grain.x = 0.5
-+            grain.vx *= -0.4
-+        } else if grain.x > maxX {
-+            grain.x = maxX
-+            grain.vx *= -0.4
-+        }
-+        var x = max(0, min(Int(grain.x), self.columns - 1))
-+        if grain.vy <= 0.0 {
-+            grain.y += grain.vy * dt
-+            return
-+        }
-+        let target = grain.y + grain.vy * dt
-+        var y = Int(grain.y.rounded(.down))
-+        if self.isBusy(x, y) {
-+            self.settle(&grain, x, min(y, self.rows - 1))
-+            return
-+        }
-+        let till = Int(target.rounded(.down))
-+        while y < till {
-+            if !self.isBusy(x, y + 1) {
-+                y += 1
-+                continue
-+            }
-+            let side = self.random() < 0.5 ? -1 : 1
-+            if !self.isBusy(x + side, y + 1) && !self.isBusy(x + side, y) {
-+                x += side
-+            } else if !self.isBusy(x - side, y + 1) && !self.isBusy(x - side, y) {
-+                x -= side
-+            } else {
-+                self.settle(&grain, x, y)
-+                return
-+            }
-+            y += 1
-+            grain.x = Float(x) + 0.5
-+            grain.vx *= 0.5
-+            grain.vy = max(grain.vy * 0.75, 90.0)
-+        }
-+        grain.y = target
-+    }
-+    
 +    private func render() {
-+        let gone = (self.rest - DeltaGramGiftDustView.hold) / DeltaGramGiftDustView.fadeDuration
-+        let scale = DeltaGramGiftDustView.scale
-+        let stride = self.columns * scale
-+        let lines = self.rows * scale
-+        let grains = self.grains
++        let sim = self.sim
 +        let image = self.pixels.withUnsafeMutableBufferPointer { pixels -> CGImage? in
-+            pixels.update(repeating: 0)
-+            for grain in grains {
-+                if grain.fade < gone {
-+                    continue
-+                }
-+                let left = max(0, Int((grain.x - 0.5) * Float(scale)))
-+                let top = Int(((grain.y - 0.5) * Float(scale)).rounded(.down))
-+                let bottom = min(top + scale, lines)
-+                let right = min(left + scale, stride)
-+                var row = max(0, top)
-+                while row < bottom {
-+                    var column = left
-+                    while column < right {
-+                        pixels[row * stride + column] = grain.color
-+                        column += 1
-+                    }
-+                    row += 1
-+                }
++            guard let baseAddress = pixels.baseAddress else {
++                return nil
 +            }
-+            guard let context = CGContext(data: pixels.baseAddress, width: stride, height: lines, bitsPerComponent: 8, bytesPerRow: stride * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: DeltaGramGiftDustView.bitmapInfo) else {
++            sim.render(baseAddress)
++            guard let context = CGContext(data: baseAddress, width: sim.width, height: sim.height, bitsPerComponent: 8, bytesPerRow: sim.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: DeltaGramGiftDustView.bitmapInfo) else {
 +                return nil
 +            }
 +            return context.makeImage()
 +        }
 +        CATransaction.begin()
 +        CATransaction.setDisableActions(true)
-+        self.layer.contents = image
++        self.liquidLayer.contents = image
 +        CATransaction.commit()
 +    }
 +}
@@ -36180,6 +36188,433 @@ index 00000000..e0ca837d
 +        return nil
 +    }
 +}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramLiquidSim.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramLiquidSim.swift
+new file mode 100644
+index 00000000..88bcdf26
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramLiquidSim.swift
+@@ -0,0 +1,421 @@
++/// DeltaGram: the liquid a deleted gift melts into. The drops push each other apart and stick together, land on the
++/// cards of the other gifts, run off their edges and quickly dry up. A drop that starts inside a card falls out of it
++/// first. The same algorithm as in the desktop (deltagram_dust_sim.h) and Android (DeltagramLiquidSim.java) clients.
++/// All the sizes are in points.
++final class DeltaGramLiquidSim {
++    struct Card {
++        var left: Float
++        var top: Float
++        var right: Float
++        var bottom: Float
++    }
++    
++    struct Drop {
++        var x: Float
++        var y: Float
++        var vx: Float
++        var vy: Float
++        var wasX: Float
++        var wasY: Float
++        var age: Float
++        var life: Float
++        var weight: Float
++        var color: UInt32
++    }
++    
++    private struct Near {
++        var index: Int = 0
++        var q: Float = 0.0
++        var r: Float = 0.0
++        var dx: Float = 0.0
++        var dy: Float = 0.0
++    }
++    
++    static let spacing = 4
++    
++    private static let reach: Float = 8.5
++    private static let blob: Float = 6.0
++    private static let stepTime: Float = 1.0 / 120.0
++    private static let gravity: Float = 1700.0
++    private static let maxSpeed: Float = 900.0
++    private static let lifeTime: Float = 1.15
++    private static let dryTime: Float = 0.35
++    private static let push: Float = 0.10
++    private static let pushNear: Float = 0.55
++    private static let stick: Float = -0.05
++    private static let viscosity: Float = 0.12
++    private static let edgeFrom: Float = 0.35
++    private static let edgeTill: Float = 0.7
++    private static let maxDrops = 2000
++    private static let limit = 3000
++    private static let maxNear = 48
++    
++    let width: Int
++    let height: Int
++    var cards: [Card] = []
++    var radius: Float = 0.0
++    private(set) var count = 0
++    
++    private let columns: Int
++    private let rows: Int
++    // Plain memory: the checks of Swift's arrays are too slow for this.
++    private let cells: UnsafeMutableBufferPointer<Int32>
++    private let order: UnsafeMutablePointer<Int32>
++    private let cell: UnsafeMutablePointer<Int32>
++    private let field: UnsafeMutableBufferPointer<Float>
++    private let drops: UnsafeMutablePointer<Drop>
++    private let near: UnsafeMutablePointer<Near>
++    private var restDensity: Float = 0.0
++    private var left: Float = 0.0
++    private var dirtyFrom = 0
++    private var dirtyTill = 0
++    private var seed: UInt32 = 0x9E3779B9
++    
++    init(width: Int, height: Int) {
++        self.width = max(width, 1)
++        self.height = max(height, 1)
++        self.columns = Int(Float(self.width) / DeltaGramLiquidSim.reach) + 1
++        self.rows = Int(Float(self.height) / DeltaGramLiquidSim.reach) + 1
++        self.cells = UnsafeMutableBufferPointer<Int32>.allocate(capacity: self.columns * self.rows + 1)
++        self.cells.initialize(repeating: 0)
++        self.order = UnsafeMutablePointer<Int32>.allocate(capacity: DeltaGramLiquidSim.limit)
++        self.order.initialize(repeating: 0, count: DeltaGramLiquidSim.limit)
++        self.cell = UnsafeMutablePointer<Int32>.allocate(capacity: DeltaGramLiquidSim.limit)
++        self.cell.initialize(repeating: 0, count: DeltaGramLiquidSim.limit)
++        self.field = UnsafeMutableBufferPointer<Float>.allocate(capacity: self.width * self.height * 4)
++        self.field.initialize(repeating: 0.0)
++        self.drops = UnsafeMutablePointer<Drop>.allocate(capacity: DeltaGramLiquidSim.limit)
++        self.drops.initialize(repeating: Drop(x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, wasX: 0.0, wasY: 0.0, age: 0.0, life: 0.0, weight: 0.0, color: 0), count: DeltaGramLiquidSim.limit)
++        self.near = UnsafeMutablePointer<Near>.allocate(capacity: DeltaGramLiquidSim.maxNear)
++        self.near.initialize(repeating: Near(), count: DeltaGramLiquidSim.maxNear)
++        
++        for y in -2 ... 2 {
++            for x in -2 ... 2 {
++                let r = Float(x * x + y * y).squareRoot() * Float(DeltaGramLiquidSim.spacing)
++                if (x != 0 || y != 0) && r < DeltaGramLiquidSim.reach {
++                    let q = 1.0 - r / DeltaGramLiquidSim.reach
++                    self.restDensity += q * q
++                }
++            }
++        }
++    }
++    
++    deinit {
++        self.cells.deallocate()
++        self.order.deallocate()
++        self.cell.deallocate()
++        self.field.deallocate()
++        self.drops.deallocate()
++        self.near.deallocate()
++    }
++    
++    /// Premultiplied ARGB, one color for a `spacing` square.
++    func add(colors: [UInt32], width: Int, height: Int, left: Float, top: Float) {
++        let sparse = self.count + width * height > DeltaGramLiquidSim.maxDrops
++        for row in 0 ..< height {
++            for column in 0 ..< width {
++                let color = colors[row * width + column]
++                let x = left + (Float(column) + 0.5) * Float(DeltaGramLiquidSim.spacing)
++                let y = top + (Float(row) + 0.5) * Float(DeltaGramLiquidSim.spacing)
++                if (color >> 24) < 60 || x < 0.0 || x >= Float(self.width) || y < 0.0 || y >= Float(self.height) {
++                    continue
++                }
++                if (sparse && ((column + row) & 1) != 0) || self.count >= DeltaGramLiquidSim.limit {
++                    continue
++                }
++                let dropX = x + self.random() - 0.5
++                let dropY = y + self.random() - 0.5
++                let vx = (self.random() - 0.5) * 70.0
++                let vy = -self.random() * 60.0
++                // The gift melts from the bottom to the top.
++                let wait = 0.22 * (1.0 - (Float(row) + 0.5) / Float(height)) + 0.06 * self.random()
++                let life = DeltaGramLiquidSim.lifeTime + 0.35 * self.random()
++                self.drops[self.count] = Drop(x: dropX, y: dropY, vx: vx, vy: vy, wasX: dropX, wasY: dropY, age: -wait, life: life, weight: sparse ? 1.7 : 1.0, color: color)
++                self.count += 1
++            }
++        }
++    }
++    
++    /// Returns false when there is nothing left to show.
++    func step(_ dt: Float) -> Bool {
++        self.left += min(dt, 0.034)
++        while self.left >= DeltaGramLiquidSim.stepTime {
++            self.left -= DeltaGramLiquidSim.stepTime
++            self.substep()
++        }
++        return self.count > 0
++    }
++    
++    func position(_ index: Int) -> (x: Float, y: Float) {
++        return (self.drops[index].x, self.drops[index].y)
++    }
++    
++    private func random() -> Float {
++        self.seed ^= self.seed << 13
++        self.seed ^= self.seed >> 17
++        self.seed ^= self.seed << 5
++        return Float(self.seed & 0xFFFFFF) / Float(0x1000000)
++    }
++    
++    private func substep() {
++        let dt = DeltaGramLiquidSim.stepTime
++        let maxSpeed = DeltaGramLiquidSim.maxSpeed
++        var i = 0
++        while i < self.count {
++            var drop = self.drops[i]
++            drop.age += dt
++            if drop.age >= drop.life {
++                self.count -= 1
++                self.drops[i] = self.drops[self.count]
++                continue
++            }
++            drop.wasX = drop.x
++            drop.wasY = drop.y
++            if drop.age > 0.0 {
++                drop.vy += DeltaGramLiquidSim.gravity * dt
++                let speed = (drop.vx * drop.vx + drop.vy * drop.vy).squareRoot()
++                if speed > maxSpeed {
++                    drop.vx *= maxSpeed / speed
++                    drop.vy *= maxSpeed / speed
++                }
++                drop.x += drop.vx * dt
++                drop.y += drop.vy * dt
++            }
++            self.drops[i] = drop
++            i += 1
++        }
++        self.sort()
++        self.relax()
++        for i in 0 ..< self.count {
++            var drop = self.drops[i]
++            if drop.age <= 0.0 {
++                continue
++            }
++            self.collide(&drop)
++            drop.vx = (drop.x - drop.wasX) / dt
++            drop.vy = (drop.y - drop.wasY) / dt
++            self.drops[i] = drop
++        }
++    }
++    
++    private func sort() {
++        let reach = DeltaGramLiquidSim.reach
++        self.cells.update(repeating: 0)
++        for i in 0 ..< self.count {
++            let drop = self.drops[i]
++            if drop.age > 0.0 {
++                let x = max(0, min(Int(drop.x / reach), self.columns - 1))
++                let y = max(0, min(Int(drop.y / reach), self.rows - 1))
++                let index = y * self.columns + x
++                self.cell[i] = Int32(index)
++                self.cells[index] += 1
++            } else {
++                self.cell[i] = -1
++            }
++        }
++        for i in 1 ..< self.cells.count {
++            self.cells[i] += self.cells[i - 1]
++        }
++        var i = self.count - 1
++        while i >= 0 {
++            let index = Int(self.cell[i])
++            if index >= 0 {
++                self.cells[index] -= 1
++                self.order[Int(self.cells[index])] = Int32(i)
++            }
++            i -= 1
++        }
++    }
++    
++    private func relax() {
++        let reach = DeltaGramLiquidSim.reach
++        let columns = self.columns
++        let drops = self.drops
++        for i in 0 ..< self.count {
++            let index = Int(self.cell[i])
++            if index < 0 {
++                continue
++            }
++            let column = index % columns
++            let row = index / columns
++            var found = 0
++            var density: Float = 0.0
++            var nearDensity: Float = 0.0
++            for y in max(row - 1, 0) ... min(row + 1, self.rows - 1) {
++                var k = Int(self.cells[y * columns + max(column - 1, 0)])
++                let till = Int(self.cells[y * columns + min(column + 1, columns - 1) + 1])
++                while k < till && found < DeltaGramLiquidSim.maxNear {
++                    let j = Int(self.order[k])
++                    k += 1
++                    if j == i {
++                        continue
++                    }
++                    let dx = drops[j].x - drops[i].x
++                    let dy = drops[j].y - drops[i].y
++                    let square = dx * dx + dy * dy
++                    if square >= reach * reach {
++                        continue
++                    }
++                    let r = square.squareRoot()
++                    let q = 1.0 - r / reach
++                    density += q * q
++                    nearDensity += q * q * q
++                    self.near[found] = Near(index: j, q: q, r: r, dx: dx, dy: dy)
++                    found += 1
++                }
++            }
++            let push = max(DeltaGramLiquidSim.stick, min(DeltaGramLiquidSim.push * (density - self.restDensity), 0.5))
++            let pushNear = min(DeltaGramLiquidSim.pushNear * nearDensity, 1.2)
++            for k in 0 ..< found {
++                let entry = self.near[k]
++                let j = entry.index
++                var ux: Float = (i & 1) != 0 ? 1.0 : -1.0
++                var uy: Float = 0.0
++                if entry.r > 0.01 {
++                    ux = entry.dx / entry.r
++                    uy = entry.dy / entry.r
++                }
++                let shift: Float = 0.5 * (push * entry.q + pushNear * entry.q * entry.q * 0.5)
++                let mix: Float = DeltaGramLiquidSim.viscosity * entry.q * 0.5 * DeltaGramLiquidSim.stepTime
++                let mx = (drops[j].vx - drops[i].vx) * mix
++                let my = (drops[j].vy - drops[i].vy) * mix
++                drops[i].x += mx - ux * shift
++                drops[i].y += my - uy * shift
++                drops[j].x += ux * shift - mx
++                drops[j].y += uy * shift - my
++            }
++        }
++    }
++    
++    private func clamp(_ value: Float, _ from: Float, _ till: Float) -> Float {
++        return max(from, min(value, till))
++    }
++    
++    private func isInside(_ card: Card, _ x: Float, _ y: Float) -> Bool {
++        let skip: Float = 0.02
++        if x <= card.left + skip || x >= card.right - skip || y <= card.top + skip || y >= card.bottom - skip {
++            return false
++        }
++        let dy = card.top + self.radius - y
++        if dy <= 0.0 {
++            return true
++        }
++        let dx = x - self.clamp(x, card.left + self.radius, card.right - self.radius)
++        return dx * dx + dy * dy < (self.radius - skip) * (self.radius - skip)
++    }
++    
++    private func collide(_ drop: inout Drop) {
++        for card in self.cards {
++            if !self.isInside(card, drop.x, drop.y) || self.isInside(card, drop.wasX, drop.wasY) || drop.wasY >= card.bottom - 0.02 {
++                continue
++            }
++            let centerX = self.clamp(drop.x, card.left + self.radius, card.right - self.radius)
++            let centerY = card.top + self.radius
++            let dx = drop.x - centerX
++            let dy = drop.y - centerY
++            if drop.wasY <= card.top + 0.02 && dx == 0.0 {
++                drop.y = card.top
++            } else if dy < 0.0 && dx != 0.0 {
++                let length = (dx * dx + dy * dy).squareRoot()
++                if length > 0.01 {
++                    drop.x = centerX + dx * self.radius / length
++                    drop.y = centerY + dy * self.radius / length
++                }
++            } else if drop.wasX <= card.left + self.radius {
++                drop.x = card.left
++            } else if drop.wasX >= card.right - self.radius {
++                drop.x = card.right
++            } else {
++                drop.y = card.top
++            }
++        }
++        drop.x = self.clamp(drop.x, 0.5, Float(self.width) - 0.5)
++        drop.y = self.clamp(drop.y, 0.0, Float(self.height) - 1.0)
++    }
++    
++    /// Fills the changed lines of the `width` x `height` picture with premultiplied ARGB.
++    func render(_ pixels: UnsafeMutablePointer<UInt32>) {
++        let width = self.width
++        let height = self.height
++        let stride = width * 4
++        let blob = DeltaGramLiquidSim.blob
++        guard let field = self.field.baseAddress else {
++            return
++        }
++        if self.dirtyTill > self.dirtyFrom {
++            let lines = self.dirtyTill - self.dirtyFrom
++            pixels.advanced(by: self.dirtyFrom * width).update(repeating: 0, count: lines * width)
++            field.advanced(by: self.dirtyFrom * stride).update(repeating: 0.0, count: lines * stride)
++        }
++        self.dirtyFrom = height
++        self.dirtyTill = 0
++        for i in 0 ..< self.count {
++            let drop = self.drops[i]
++            let left = max(Int(drop.x - blob), 0)
++            let right = min(Int(drop.x + blob) + 1, width)
++            let top = max(Int(drop.y - blob), 0)
++            let bottom = min(Int(drop.y + blob) + 1, height)
++            if left >= right || top >= bottom {
++                continue
++            }
++            self.dirtyFrom = min(self.dirtyFrom, top)
++            self.dirtyTill = max(self.dirtyTill, bottom)
++            let weight = drop.weight * self.clamp((drop.life - drop.age) / DeltaGramLiquidSim.dryTime, 0.0, 1.0)
++            let red = Float((drop.color >> 16) & 0xFF)
++            let green = Float((drop.color >> 8) & 0xFF)
++            let blue = Float(drop.color & 0xFF)
++            var y = top
++            while y < bottom {
++                let dy = Float(y) + 0.5 - drop.y
++                var to = field.advanced(by: (y * width + left) * 4)
++                var x = left
++                while x < right {
++                    let dx = Float(x) + 0.5 - drop.x
++                    let q = 1.0 - (dx * dx + dy * dy) / (blob * blob)
++                    if q > 0.0 {
++                        let k = q * q * weight
++                        to[0] += k
++                        to[1] += k * red
++                        to[2] += k * green
++                        to[3] += k * blue
++                    }
++                    to = to.advanced(by: 4)
++                    x += 1
++                }
++                y += 1
++            }
++        }
++        let edgeFrom = DeltaGramLiquidSim.edgeFrom
++        let edgeTill = DeltaGramLiquidSim.edgeTill
++        var y = self.dirtyFrom
++        while y < self.dirtyTill {
++            let line = field.advanced(by: y * stride)
++            let up = y > 0 ? line.advanced(by: -stride) : line
++            let down = y + 1 < height ? line.advanced(by: stride) : line
++            for x in 0 ..< width {
++                let at = x * 4
++                let w = line[at]
++                if w <= edgeFrom {
++                    continue
++                }
++                let alpha = min((w - edgeFrom) / (edgeTill - edgeFrom), 1.0)
++                // The rim of the liquid shines from above and is dark below.
++                let nx = line[min(x + 1, width - 1) * 4] - line[max(x - 1, 0) * 4]
++                let ny = down[at] - up[at]
++                let rim = self.clamp(1.0 - (w - edgeTill) / 1.3, 0.0, 1.0)
++                let light = self.clamp((ny + 0.5 * nx) * 1.1, -0.45, 1.0) * rim * 0.55
++                let red = self.shade(line[at + 1] / w, light, alpha)
++                let green = self.shade(line[at + 2] / w, light, alpha)
++                let blue = self.shade(line[at + 3] / w, light, alpha)
++                pixels[y * width + x] = (UInt32(alpha * 255.0) << 24) | (red << 16) | (green << 8) | blue
++            }
++            y += 1
++        }
++    }
++    
++    private func shade(_ value: Float, _ light: Float, _ alpha: Float) -> UInt32 {
++        let lit = value + (light > 0.0 ? (255.0 - value) * light : value * light)
++        // Never above the alpha: the colors are premultiplied.
++        return UInt32(self.clamp(lit, 0.0, 255.0) * alpha)
++    }
++}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftContextPreviewController.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftContextPreviewController.swift
 index 3ec904d2..64613131 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftContextPreviewController.swift
@@ -36194,7 +36629,7 @@ index 3ec904d2..64613131 100644
                      environment: {},
                      containerSize: availableSize
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565..30458e22 100644
+index 08011565..e7785da7 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -26,7 +26,6 @@ import UndoUI
@@ -36394,7 +36829,7 @@ index 08011565..30458e22 100644
              } else {
                  maxPinnedIndex = items.lastIndex(where: { $0.pinnedToTop })
              }
-@@ -455,35 +583,66 @@ final class GiftsListView: UIView {
+@@ -455,35 +583,80 @@ final class GiftsListView: UIView {
      }
      
      private func playDustEffect(itemView: UIView) {
@@ -36402,7 +36837,7 @@ index 08011565..30458e22 100644
 +        defer {
              itemView.removeFromSuperview()
 +        }
-+        // DeltaGram: the gift falls apart into dust that piles up at the bottom of the visible part of the list.
++        // DeltaGram: the gift melts, the liquid runs over the other gifts.
 +        guard let window = itemView.window, let container = self.superview else {
              return
          }
@@ -36424,11 +36859,22 @@ index 08011565..30458e22 100644
 -            dustEffectLayer.becameEmpty = { [weak self] in
 -                guard let self else {
 -                    return
--                }
++        area.size.height = min(area.maxY, window.bounds.height - window.safeAreaInsets.bottom) - area.minY
++        DeltaGramGiftDustView.play(view: itemView, area: area, window: window, radius: 16.0, cards: { [weak self, weak window] in
++            guard let self, let window, self.window === window else {
++                return []
++            }
++            return self.starsItems.values.compactMap { item -> CGRect? in
++                guard let view = item.1.view, view.superview != nil, view.alpha > 0.0 else {
++                    return nil
+                 }
 -                self.dustEffectLayer?.removeFromSuperlayer()
 -                self.dustEffectLayer = nil
-+        area.size.height = min(area.maxY, window.bounds.height - window.safeAreaInsets.bottom) - area.minY
-+        DeltaGramGiftDustView.play(view: itemView, area: area, window: window)
++                return view.convert(view.bounds, to: window)
+             }
+-            self.dustEffectLayer = dustEffectLayer
+-            self.layer.addSublayer(dustEffectLayer)
++        })
 +    }
 +    
 +    // DeltaGram: several gifts of the profile are being selected.
@@ -36443,7 +36889,10 @@ index 08011565..30458e22 100644
 +        if selecting, let first, let itemId = first.reference?.stringValue {
 +            self.selectedItemIds.insert(itemId)
 +            self.selectedItemsMap[itemId] = first
-+        }
+         }
+-        dustEffectLayer.addItem(frame: itemView.frame.offsetBy(dx: -dustEffectLayer.frame.minX, dy: -dustEffectLayer.frame.minY), image: image)
+-        
+-        itemView.removeFromSuperview()
 +        self.updateScrolling(transition: .easeInOut(duration: 0.25))
 +        self.selectionUpdated()
 +    }
@@ -36458,17 +36907,16 @@ index 08011565..30458e22 100644
 +        guard self.dgSelecting, self.dgSelectAllPending, let state = self.profileGifts.currentState else {
 +            return
 +        }
++        let foreign = DeltaGramGiftBatch.canOffer(to: self.peerId, accountPeerId: self.context.account.peerId)
 +        for gift in state.filteredGifts {
++            if foreign && !DeltaGramGiftBatch.canOffer(gift, peerId: self.peerId) {
++                continue
++            }
 +            if let itemId = gift.reference?.stringValue {
 +                self.selectedItemIds.insert(itemId)
 +                self.selectedItemsMap[itemId] = gift
-             }
--            self.dustEffectLayer = dustEffectLayer
--            self.layer.addSublayer(dustEffectLayer)
-         }
--        dustEffectLayer.addItem(frame: itemView.frame.offsetBy(dx: -dustEffectLayer.frame.minX, dy: -dustEffectLayer.frame.minY), image: image)
--        
--        itemView.removeFromSuperview()
++            }
++        }
 +        if case let .ready(canLoadMore, _) = state.dataState {
 +            if canLoadMore {
 +                self.profileGifts.loadMore()
@@ -36484,7 +36932,7 @@ index 08011565..30458e22 100644
      }
      
      @discardableResult
-@@ -518,12 +677,21 @@ final class GiftsListView: UIView {
+@@ -518,12 +691,21 @@ final class GiftsListView: UIView {
          let optionWidth = (params.size.width - itemsSideInset * 2.0 - optionSpacing * CGFloat(itemsInRow - 1)) / CGFloat(itemsInRow)
          
          let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
@@ -36506,7 +36954,7 @@ index 08011565..30458e22 100644
              var isVisible = false
              if visibleBounds.intersects(itemFrame) {
                  isVisible = true
-@@ -586,7 +754,7 @@ final class GiftsListView: UIView {
+@@ -586,7 +768,7 @@ final class GiftsListView: UIView {
                          ribbonColor = .green
                      } else {
                          ribbonFont = .monospaced
@@ -36515,7 +36963,7 @@ index 08011565..30458e22 100644
                          for attribute in gift.attributes {
                              if case let .backdrop(_, _, innerColor, outerColor, _, _, _) = attribute {
                                  ribbonColor = .custom(outerColor, innerColor)
-@@ -625,7 +793,7 @@ final class GiftsListView: UIView {
+@@ -625,7 +807,7 @@ final class GiftsListView: UIView {
                              isSelected: self.selectedItemIds.contains(itemReferenceId),
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
@@ -36524,7 +36972,7 @@ index 08011565..30458e22 100644
                              tintsColors: self.tintsColors,
                              baseTheme: self.tintsColors ? self.baseTheme?() : nil,
                              // v2 (its look switch is on only there): glass tiles, as iOS 27's coloured glass buttons (the user,
-@@ -635,7 +803,17 @@ final class GiftsListView: UIView {
+@@ -635,7 +817,17 @@ final class GiftsListView: UIView {
                                  guard let self, !isAdded, let presentationData = self.currentParams?.presentationData else {
                                      return
                                  }
@@ -36543,7 +36991,7 @@ index 08011565..30458e22 100644
                                      if self.selectedItemIds.contains(itemReferenceId) {
                                          self.selectedItemIds.remove(itemReferenceId)
                                      } else {
-@@ -759,7 +937,7 @@ final class GiftsListView: UIView {
+@@ -759,7 +951,7 @@ final class GiftsListView: UIView {
                                              
                                              var title = ""
                                              if case let .unique(uniqueGift) = product.gift {
@@ -36552,7 +37000,7 @@ index 08011565..30458e22 100644
                                              }
                                              
                                              if pinnedToTop {
-@@ -787,7 +965,7 @@ final class GiftsListView: UIView {
+@@ -787,7 +979,7 @@ final class GiftsListView: UIView {
                                      self.parentController?.push(controller)
                                  }
                              },
@@ -36561,7 +37009,7 @@ index 08011565..30458e22 100644
                                  guard let self else {
                                      return
                                  }
-@@ -796,7 +974,7 @@ final class GiftsListView: UIView {
+@@ -796,7 +988,7 @@ final class GiftsListView: UIView {
                          )
                      ),
                      environment: {},
@@ -36570,7 +37018,7 @@ index 08011565..30458e22 100644
                  )
                  if let itemView = visibleItem.view {
                      if itemView.superview == nil {
-@@ -823,7 +1001,7 @@ final class GiftsListView: UIView {
+@@ -823,7 +1015,7 @@ final class GiftsListView: UIView {
                          itemView.layer.allowsGroupOpacity = true
                      }
                      
@@ -36579,7 +37027,7 @@ index 08011565..30458e22 100644
                          if itemView.layer.animation(forKey: "shaking_position") == nil {
                              itemView.layer.addReorderingShaking()
                          }
-@@ -867,6 +1045,9 @@ final class GiftsListView: UIView {
+@@ -867,6 +1059,9 @@ final class GiftsListView: UIView {
          }
          
          var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
@@ -36590,7 +37038,7 @@ index 08011565..30458e22 100644
          let size = params.size
          let sideInset = params.sideInset
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c..d0c9a435 100644
+index ce92654c..0449d61d 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -231,6 +231,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
@@ -36601,7 +37049,7 @@ index ce92654c..d0c9a435 100644
      }
          
      public override func didLoad() {
-@@ -336,6 +337,125 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -336,6 +337,127 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.parentController?.present(promptController, in: .window(.root))
      }
      
@@ -36618,7 +37066,7 @@ index ce92654c..d0c9a435 100644
 +        guard self.dgSelectBar == nil, !self.isReordering, self.currentParams != nil else {
 +            return
 +        }
-+        let bar = DeltaGramGiftSelectBar(action: { [weak self] action in
++        let bar = DeltaGramGiftSelectBar(foreign: DeltaGramGiftBatch.canOffer(to: self.peerId, accountPeerId: self.context.account.peerId), action: { [weak self] action in
 +            self?.dgSelectBarAction(action)
 +        })
 +        self.dgSelectBar = bar
@@ -36663,7 +37111,7 @@ index ce92654c..d0c9a435 100644
 +        if case .all = self.currentCollection {
 +            canPin = true
 +        }
-+        bar.update(theme: presentationData.theme, gifts: self.giftsListView.selectedItems, accountPeerId: self.context.account.peerId, canPin: canPin, busyText: self.dgBusyText)
++        bar.update(theme: presentationData.theme, gifts: self.giftsListView.selectedItems, peerId: self.peerId, accountPeerId: self.context.account.peerId, canPin: canPin, busyText: self.dgBusyText)
 +    }
 +    
 +    /// The pane reaches below the screen until the profile is scrolled up: the panel stays at the window's bottom.
@@ -36721,13 +37169,15 @@ index ce92654c..d0c9a435 100644
 +            self.dgBatch(selecting: true).pin(gifts, pin: !DeltaGramGiftSelectBar.isUnpin(gifts), pinned: self.giftsListView.pinnedReferences, limit: self.giftsListView.maxPinnedCount)
 +        case .delete:
 +            self.dgBatch(selecting: true).delete(gifts)
++        case .offer:
++            self.dgBatch(selecting: true).offer(gifts)
 +        }
 +    }
 +    
      public func beginReordering() {
          self.giftsListView.beginReordering()
      }
-@@ -344,8 +464,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -344,8 +466,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.giftsListView.endReordering()
      }
      
@@ -36742,7 +37192,7 @@ index ce92654c..d0c9a435 100644
              self.isReordering = isReordering
              
              if let collections = self.collections {
-@@ -401,7 +527,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -401,7 +529,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  var replacingTitle = ""
                  for gift in pinnedGifts {
                      if gift.reference == unpinnedReference, case let .unique(uniqueGift) = gift.gift {
@@ -36751,7 +37201,7 @@ index ce92654c..d0c9a435 100644
                      }
                  }
                  
-@@ -413,7 +539,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -413,7 +541,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  
                  var title = ""
                  if case let .unique(uniqueGift) = gift.gift {
@@ -36760,7 +37210,7 @@ index ce92654c..d0c9a435 100644
                  }
                                                         
                  let _ = self.scrollToTop()
-@@ -431,6 +557,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +559,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -36768,7 +37218,7 @@ index ce92654c..d0c9a435 100644
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -947,6 +1074,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,6 +1076,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -36782,7 +37232,7 @@ index ce92654c..d0c9a435 100644
              contentHeight += bottomPanelHeight
              bottomScrollInset = bottomPanelHeight - 40.0
              contentHeight += params.bottomInset
-@@ -1084,7 +1218,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1084,7 +1220,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                              case let .generic(gift):
                                  giftFile = gift.file
                              case let .unique(uniqueGift):
@@ -36791,9 +37241,17 @@ index ce92654c..d0c9a435 100644
                                  for attribute in uniqueGift.attributes {
                                      if case let .model(_, file, _, _) = attribute {
                                          giftFile = file
-@@ -1126,6 +1260,11 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1125,7 +1261,19 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             items.append(.separator)
          }
          
++        if !canManage && DeltaGramGiftBatch.canOffer(to: self.peerId, accountPeerId: self.context.account.peerId) && DeltaGramGiftBatch.canOffer(gift, peerId: self.peerId) {
++            items.append(.action(ContextMenuActionItem(text: "Выбрать", icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
++                c?.dismiss(completion: { [weak self] in
++                    self?.dgBeginSelecting(first: gift)
++                })
++            })))
++        }
          if canManage {
 +            items.append(.action(ContextMenuActionItem(text: "Выбрать", icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
 +                c?.dismiss(completion: { [weak self] in
@@ -36803,7 +37261,7 @@ index ce92654c..d0c9a435 100644
              if case .unique = gift.gift, case .all = self.currentCollection {
                  items.append(.action(ContextMenuActionItem(text: gift.pinnedToTop ? strings.PeerInfo_Gifts_Context_Unpin : strings.PeerInfo_Gifts_Context_Pin, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: gift.pinnedToTop ? "Chat/Context Menu/Unpin" : "Chat/Context Menu/Pin"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1152,7 +1291,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1152,7 +1300,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                          } else {
                              var title = ""
                              if case let .unique(uniqueGift) = gift.gift {
@@ -36812,7 +37270,7 @@ index ce92654c..d0c9a435 100644
                              }
                              toastTitle = strings.PeerInfo_Gifts_ToastPinned_TitleNew(title).string
                              toastText = strings.PeerInfo_Gifts_ToastPinned_Text
-@@ -1180,6 +1319,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1180,6 +1328,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })))
              }
              
@@ -36829,7 +37287,7 @@ index ce92654c..d0c9a435 100644
              if case let .unique(uniqueGift) = gift.gift, self.peerId == self.context.account.peerId {
                  items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Wear, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/WearIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1422,6 +1571,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1422,6 +1580,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -36844,7 +37302,7 @@ index ce92654c..d0c9a435 100644
          if canManage, case let .collection(id) = self.currentCollection {
              items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_RemoveFromCollection, textColor: .destructive, textLayout: .twoLinesMax, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/Gifts/RemoveFromCollection"), color: theme.contextMenu.destructiveColor) }, action: { [weak self] c, f in
                  f(.default)
-@@ -1440,7 +1597,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1440,7 +1606,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  case let .generic(gift):
                      giftFile = gift.file
                  case let .unique(uniqueGift):
@@ -36853,7 +37311,7 @@ index ce92654c..d0c9a435 100644
                      for attribute in uniqueGift.attributes {
                          if case let .model(_, file, _, _) = attribute {
                              giftFile = file
-@@ -1586,6 +1743,22 @@ private func cancelContextGestures(view: UIView) {
+@@ -1586,6 +1752,22 @@ private func cancelContextGestures(view: UIView) {
      }
  }
  
@@ -36891,7 +37349,7 @@ index 91b084cd..40ee1077 100644
      /// the business hours' and location's setup screens and their removal.
      case editPhoneNumber
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
-index 0d4c4466..b367be8a 100644
+index 0d4c4466..329385f6 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
 @@ -140,7 +140,7 @@ public func profileGiftFilters(_ current: Set<ProfileGiftFilter>, toggling filte
@@ -36899,15 +37357,20 @@ index 0d4c4466..b367be8a 100644
  /// gets today's management first: Add Collection in All, else Add Gifts; Reorder with pinned gifts or in a collection;
  /// a destructive Delete Collection; the collection's Share second. Displayed / Hidden follow the type filters.
 -public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue: Bool, isInAll: Bool, filters: Set<ProfileGiftFilter>, canManage: Bool = false, collectionId: Int32? = nil, canReorder: Bool = false) -> [ProfileMenuEntry] {
-+public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue: Bool, isInAll: Bool, filters: Set<ProfileGiftFilter>, canManage: Bool = false, collectionId: Int32? = nil, canReorder: Bool = false, isOwnProfile: Bool = false) -> [ProfileMenuEntry] {
++public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue: Bool, isInAll: Bool, filters: Set<ProfileGiftFilter>, canManage: Bool = false, collectionId: Int32? = nil, canReorder: Bool = false, isOwnProfile: Bool = false, canOfferForGifts: Bool = false) -> [ProfileMenuEntry] {
      var entries: [ProfileMenuEntry] = []
      if canManage {
          if isInAll {
-@@ -180,5 +180,16 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
+@@ -180,5 +180,21 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
              entries.append(.item(ProfileMenuItem(kind: .giftFilter(filter), action: .toggleGiftFilter(filter, only: false), isChecked: filters.contains(filter), keepsMenuOpen: true, longPressAction: .toggleGiftFilter(filter, only: true))))
          }
      }
 +    // DeltaGram: the account's own gifts, shown or hidden at once on the server.
++    if canOfferForGifts && !isOwnProfile {
++        // DeltaGram: several gifts of another user are selected to offer a price for all of them.
++        entries.append(.separator)
++        entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: "select"), action: .deltaGramGiftVisibility(mode: "select"))))
++    }
 +    if isOwnProfile {
 +        entries.append(.separator)
 +        entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: "select"), action: .deltaGramGiftVisibility(mode: "select"))))
@@ -37063,7 +37526,7 @@ index 58fa87d3..7a957d4b 100644
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_ShareCollection, icon: contextIcon("Forward"), dismissesWithoutContent: false)
      case .sortGiftsByValue:
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
-index 6419b882..2b2b0a14 100644
+index 6419b882..dd047313 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
 @@ -12,6 +12,8 @@ import PeerInfoPaneNode
@@ -37090,24 +37553,28 @@ index 6419b882..2b2b0a14 100644
          default:
              return false
          }
-@@ -355,6 +365,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -355,6 +365,11 @@ final class ProfilePaneMenus: ProfileActionHandler {
              canManage = true
          }
          let isCollection = giftsContext.collectionId != nil
 +        let isOwnProfile = data.peer?.id == self.context.account.peerId
++        var canOfferForGifts = false
++        if !isOwnProfile, case .user = data.peer {
++            canOfferForGifts = true
++        }
          let menuState: Signal<(ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool), NoError> = giftsContext.state
          |> map { state -> (ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool) in
              // Reorder: pinned gifts, or a collection (PGM:37-47).
-@@ -367,7 +378,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -367,7 +382,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
          |> deliverOnMainQueue
          |> map { [weak self] (filter: ProfileGiftsContext.Filters, sorting: ProfileGiftsContext.Sorting, canReorder: Bool) -> [ProfileMenuEntry] in
              self?.currentGiftFilter = filter
 -            return profileGiftsSortMenu(shareCollectionLink: shareCollectionLink, isSortedByValue: sorting == .value, isInAll: isInAll, filters: profileGiftFilters(filter), canManage: canManage, collectionId: collectionId, canReorder: canReorder)
-+            return profileGiftsSortMenu(shareCollectionLink: shareCollectionLink, isSortedByValue: sorting == .value, isInAll: isInAll, filters: profileGiftFilters(filter), canManage: canManage, collectionId: collectionId, canReorder: canReorder, isOwnProfile: isOwnProfile)
++            return profileGiftsSortMenu(shareCollectionLink: shareCollectionLink, isSortedByValue: sorting == .value, isInAll: isInAll, filters: profileGiftFilters(filter), canManage: canManage, collectionId: collectionId, canReorder: canReorder, isOwnProfile: isOwnProfile, canOfferForGifts: canOfferForGifts)
          }
          // A touch outside the menu only dismisses it, on the bar too: the key does not open the menu again.
          self.barMenu = self.menuPresenter?.present(entries, tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: { _, _ in
-@@ -375,6 +386,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -375,6 +390,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
          }, dismissed: {})
      }
  

@@ -52,4 +52,5 @@ jobs:
           git apply --whitespace=nowarn "${INCLUDE[@]}" ../patches/deltagram.patch
           for i in "${INCLUDE[@]}"; do swiftc -frontend -parse "${i#--include=}"; done
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift
+          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramLiquidSim.swift
+          swiftc -O -swift-version 5 submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramLiquidSim.swift ../typecheck/liquid/main.swift -o liquidtest && ./liquidtest
