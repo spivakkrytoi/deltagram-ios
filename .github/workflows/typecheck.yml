@@ -37,3 +37,19 @@ jobs:
           swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -module-name DeltaGramUI -parse-as-library -typecheck -I out typecheck/Shims.swift \
             $S/DeltaGramAPI.swift $S/DeltaGramRegistry.swift $S/DeltaGramBannerPicker.swift $S/DeltaGramFramePickerController.swift $S/DeltaGramFrameView.swift $S/DeltaGramCrashGuard.swift \
             $S/DeltaGramSettingsController.swift $S/DeltaGramStyle.swift $S/DeltaGramCardSettingsController.swift $S/DeltaGramDomains.swift $S/DeltaGramRollController.swift $S/DeltaGramSoundCloud.swift $S/DeltaGramMusicController.swift
+      # The gift screens need most of Telegram to typecheck: their syntax, and in full the parts that stand alone.
+      - name: Gift screens
+        run: |
+          set -e
+          cd src
+          FILES="$(grep -E '^diff --git a/submodules/TelegramUI/Components/(PeerInfo/(PeerInfoVisualMediaPaneNode|ProfileModel|ProfileScreen)|Gifts/GiftViewScreen)/.*swift ' ../patches/deltagram.patch | sed 's#.* b/##' | sort -u)"
+          INCLUDE=()
+          for f in $FILES submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift submodules/TelegramCore/Sources/TelegramEngine/Payments/TelegramEnginePayments.swift; do
+            git checkout -q FETCH_HEAD -- "$f" 2>/dev/null || true
+            INCLUDE+=("--include=$f")
+          done
+          rm -f submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGram*.swift
+          git apply --whitespace=nowarn "${INCLUDE[@]}" ../patches/deltagram.patch
+          for i in "${INCLUDE[@]}"; do swiftc -frontend -parse "${i#--include=}"; done
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift

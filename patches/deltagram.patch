@@ -34384,6 +34384,53 @@ index 17aad0b7..80131230 100644
      }
      
      public init(engine: NetworkEngineKind) {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
+index 1a515ef4..68b6c8c3 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
+@@ -1597,12 +1597,18 @@ func _internal_convertStarGift(account: Account, reference: StarGiftReference) -
+ }
+ 
+ func _internal_deleteStarGift(account: Account, reference: StarGiftReference) -> Signal<Never, NoError> {
++    return _internal_dgDeleteStarGift(account: account, reference: reference)
++    |> ignoreValues
++}
++
++/// DeltaGram: tells whether the server has deleted the gift.
++func _internal_dgDeleteStarGift(account: Account, reference: StarGiftReference) -> Signal<Bool, NoError> {
+     return account.postbox.transaction { transaction in
+         return reference.apiStarGiftReference(transaction: transaction)
+     }
+     |> mapToSignal { starGift in
+         guard let starGift else {
+-            return .complete()
++            return .single(false)
+         }
+         return account.network.request(Api.functions.payments.deleteStarGift(stargift: starGift))
+         |> map(Optional.init)
+@@ -1617,7 +1623,7 @@ func _internal_deleteStarGift(account: Account, reference: StarGiftReference) ->
+                 } else {
+                     ownerPeerId = account.peerId
+                 }
+-                return account.postbox.transaction { transaction -> Void in
++                return account.postbox.transaction { transaction -> Bool in
+                     transaction.updatePeerCachedData(peerIds: Set([ownerPeerId]), update: { _, cachedData -> CachedPeerData? in
+                         if let cachedData = cachedData as? CachedUserData, let starGiftsCount = cachedData.starGiftsCount {
+                             return cachedData.withUpdatedStarGiftsCount(max(0, starGiftsCount - 1))
+@@ -1627,11 +1633,11 @@ func _internal_deleteStarGift(account: Account, reference: StarGiftReference) ->
+                             return cachedData
+                         }
+                     })
++                    return true
+                 }
+             }
+-            return .complete()
++            return .single(false)
+         }
+-        |> ignoreValues
+     }
+ }
+ 
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
 index f7ed35f1..50d60964 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
@@ -34399,6 +34446,21 @@ index f7ed35f1..50d60964 100644
          |> deliverOnMainQueue).start(next: { [weak self] status in
              guard let self else {
                  return
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/TelegramEnginePayments.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/TelegramEnginePayments.swift
+index e90f7c7e..cf439286 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/TelegramEnginePayments.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/TelegramEnginePayments.swift
+@@ -176,6 +176,10 @@ public extension TelegramEngine {
+             return _internal_convertStarGift(account: self.account, reference: reference)
+         }
+         
++        public func dgDeleteStarGift(reference: StarGiftReference) -> Signal<Bool, NoError> {
++            return _internal_dgDeleteStarGift(account: self.account, reference: reference)
++        }
++        
+         public func deleteStarGift(reference: StarGiftReference) -> Signal<Never, NoError> {
+             return _internal_deleteStarGift(account: self.account, reference: reference)
+         }
 diff --git a/submodules/TelegramPresentationData/Sources/NumericFormat.swift b/submodules/TelegramPresentationData/Sources/NumericFormat.swift
 index 702bf96d..9aed7bb9 100644
 --- a/submodules/TelegramPresentationData/Sources/NumericFormat.swift
@@ -35065,10 +35127,64 @@ index 371f5505..be7eb2f2 100644
      guard let price = acceptedPrice ?? uniqueGift.resellAmounts?.first(where: { $0.currency == .ton })?.amount.value else {
          if let controller = getController() {
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
-index a6a0e889..09f3615a 100644
+index a6a0e889..cbe38658 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
 +++ b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
-@@ -1429,7 +1429,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -1016,11 +1016,25 @@ private final class GiftViewSheetContent: CombinedComponent {
+         }
+ 
+         var canDeleteGift: Bool {
+-            guard let arguments = self.subject.arguments, arguments.reference != nil, case let .generic(gift) = arguments.gift, gift.availability == nil else {
++            // DeltaGram: limited gifts and NFTs can be deleted too.
++            guard let arguments = self.subject.arguments, arguments.reference != nil, !arguments.refunded else {
+                 return false
+             }
+-            if arguments.converted || arguments.upgraded || arguments.refunded {
+-                return false
++            var isOwnedUnique = false
++            switch arguments.gift {
++            case .generic:
++                if arguments.converted || arguments.upgraded {
++                    return false
++                }
++            case let .unique(uniqueGift):
++                guard uniqueGift.hostPeerId == nil, let ownerPeerId = uniqueGift.owner?.peerId else {
++                    return false
++                }
++                if ownerPeerId == self.context.account.peerId {
++                    isOwnedUnique = true
++                } else if ownerPeerId.namespace != Namespaces.Peer.CloudChannel {
++                    return false
++                }
+             }
+             if let reference = arguments.reference, case let .peer(peerId, _) = reference, peerId.namespace == Namespaces.Peer.CloudChannel {
+                 if case let .channel(channel) = self.peerMap[peerId], channel.flags.contains(.isCreator) {
+@@ -1031,7 +1045,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+             if let toPeerId = arguments.auctionToPeerId, toPeerId != self.context.account.peerId {
+                 return false
+             }
+-            return arguments.incoming || arguments.peerId == self.context.account.peerId
++            return isOwnedUnique || arguments.incoming || arguments.peerId == self.context.account.peerId
+         }
+ 
+         func deleteGift() {
+@@ -1040,10 +1054,14 @@ private final class GiftViewSheetContent: CombinedComponent {
+             }
+             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+             let navigationController = controller.navigationController as? NavigationController
++            var deleteText = presentationData.strings.Gift_Delete_Text
++            if case let .unique(uniqueGift) = arguments.gift {
++                deleteText = "NFT «\(uniqueGift.title) #\(uniqueGift.deltaGramNumber)» будет уничтожен навсегда. Вернуть его не сможет никто."
++            }
+             let alertController = textAlertController(
+                 context: self.context,
+                 title: presentationData.strings.Gift_Delete_Title,
+-                text: presentationData.strings.Gift_Delete_Text,
++                text: deleteText,
+                 actions: [
+                     TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {}),
+                     TextAlertAction(type: .destructiveAction, title: presentationData.strings.Common_Delete, action: { [weak self, weak controller, weak navigationController] in
+@@ -1429,7 +1447,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                      }
                      self.updated(transition: .spring(duration: 0.3))
                      
@@ -35077,7 +35193,7 @@ index a6a0e889..09f3615a 100644
                      controller?.present(UndoOverlayController(presentationData: presentationData, content: .actionSucceeded(title: nil, text: presentationData.strings.Gift_RemoveDetails_Success(giftTitle).string, cancel: nil, destructive: false), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .current)
                  })
              }
-@@ -1853,7 +1853,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -1853,7 +1871,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                  // The wallet has not listed it yet (its collectibles are still loading): the gift names its own NFT.
                  collectible = WalletContext.Collectible(
                      address: giftAddress,
@@ -35086,7 +35202,7 @@ index a6a0e889..09f3615a 100644
                      kind: .gift,
                      giftSlug: gift.slug
                  )
-@@ -2046,7 +2046,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2046,7 +2064,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                  return
              }
              
@@ -35095,7 +35211,7 @@ index a6a0e889..09f3615a 100644
              let reference = arguments.reference ?? .slug(slug: gift.slug)
              
              if let resellStars = gift.resellAmounts?.first, resellStars.amount.value > 0, !update {
-@@ -2258,7 +2258,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2258,7 +2276,7 @@ private final class GiftViewSheetContent: CombinedComponent {
              }
              let context = self.context
              let presentationData = context.sharedContext.currentPresentationData.with { $0 }
@@ -35104,7 +35220,7 @@ index a6a0e889..09f3615a 100644
              
              self.inProgress = true
              self.updated()
-@@ -2309,7 +2309,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2309,7 +2327,7 @@ private final class GiftViewSheetContent: CombinedComponent {
              
              let context = self.context
              let presentationData = context.sharedContext.currentPresentationData.with { $0 }
@@ -35113,7 +35229,23 @@ index a6a0e889..09f3615a 100644
              let isListed = gift.resellAmounts?.contains(where: { $0.amount.value > 0 }) == true
              
              let presentToast: (String, String) -> Void = { [weak controller] iconName, text in
-@@ -2822,7 +2822,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2669,6 +2687,15 @@ private final class GiftViewSheetContent: CombinedComponent {
+                     })))
+                 }
+                 
++                if self.canDeleteGift {
++                    items.append(.action(ContextMenuActionItem(text: presentationData.strings.Gift_View_Context_Delete, textColor: .destructive, icon: { theme in
++                        return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor)
++                    }, action: { [weak self] c, _ in
++                        c?.dismiss(completion: nil)
++                        self?.deleteGift()
++                    })))
++                }
++
+                 let contextController = makeContextController(presentationData: presentationData, source: .reference(GiftViewContextReferenceContentSource(controller: controller, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
+                 controller.presentInGlobalOverlay(contextController)
+             })
+@@ -2822,7 +2849,7 @@ private final class GiftViewSheetContent: CombinedComponent {
              
              let context = self.context
              let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
@@ -35122,7 +35254,7 @@ index a6a0e889..09f3615a 100644
              
              if let resellTooEarlyTimestamp = self.resellTooEarlyTimestamp {
                  let dateString = stringForFullDate(timestamp: resellTooEarlyTimestamp, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat)
-@@ -3911,7 +3911,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -3911,7 +3938,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                      if case .wearPreview = component.subject {
                          giftTitle = uniqueGift.title
                      } else {
@@ -35131,7 +35263,7 @@ index a6a0e889..09f3615a 100644
                      }
                  } else if let genericGift {
                      if let number = component.subject.arguments?.giftNumber {
-@@ -4419,7 +4419,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -4419,7 +4446,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                  var descriptionText: String
                  var hasDescriptionButton = false
                  if let uniqueGift {
@@ -35140,7 +35272,7 @@ index a6a0e889..09f3615a 100644
                      descriptionText = "\(strings.Gift_Unique_Collectible)"
                      for attribute in uniqueGift.attributes {
                          if case let .model(name, _, _, _) = attribute {
-@@ -5306,7 +5306,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -5306,7 +5333,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                          if isWearing {
                                              state.commitTakeOff()
                                              
@@ -35149,7 +35281,7 @@ index a6a0e889..09f3615a 100644
                                          } else {
                                              if let controller = controller() as? GiftViewScreen {
                                                  controller.dismissAllTooltips()
-@@ -5333,7 +5333,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -5333,7 +5360,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                                      state.requestWearPreview()
                                                  } else {
                                                      state.commitWear(uniqueGift)
@@ -35158,7 +35290,7 @@ index a6a0e889..09f3615a 100644
                                                  }
                                              })
                                          }
-@@ -6175,7 +6175,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -6175,7 +6202,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                          state.dismiss(animated: true)
                                      } else {
                                          Queue.mainQueue().after(0.2) {
@@ -35234,6 +35366,764 @@ index 0abed92a..65d7fadf 100644
          }
          
          let currentIndex: Int?
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD
+index 3310326a..90621531 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD
+@@ -61,7 +61,7 @@ swift_library(
+         "//submodules/TelegramUI/Components/PeerInfo/CollectionTabItemComponent",
+         "//submodules/TelegramUI/Components/EdgeEffect",
+         "//submodules/TelegramUI/Components/GlassControls",
+-        "//submodules/TelegramUI/Components/DustEffect",
++        "//submodules/TelegramUI/Components/Stars/StarsWithdrawalScreen",
+         "//submodules/TelegramUI/Components/MediaGrid",
+         "//submodules/TelegramUI/Components/CoreList",
+     ],
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift
+new file mode 100644
+index 00000000..953fa5d1
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift
+@@ -0,0 +1,441 @@
++import Foundation
++import UIKit
++import Display
++import AppBundle
++import TelegramCore
++import SwiftSignalKit
++import TelegramPresentationData
++import PresentationDataUtils
++import AccountContext
++import UndoUI
++import StarsWithdrawalScreen
++
++/// DeltaGram: transfer, sell, pin and delete several profile gifts at once.
++final class DeltaGramGiftBatch {
++    typealias Gift = ProfileGiftsContext.State.StarGift
++    
++    private enum StepResult {
++        case done
++        case failed
++        case stop
++    }
++    
++    private let context: AccountContext
++    private let peerId: EnginePeer.Id
++    private let mainGifts: ProfileGiftsContext
++    private let shownGifts: ProfileGiftsContext
++    private weak var parentController: ViewController?
++    /// A gift is about to leave the list because it was deleted (its tile crumbles).
++    private let willDelete: (StarGiftReference) -> Void
++    private let progress: (Int, Int) -> Void
++    private let finished: () -> Void
++    
++    init(context: AccountContext, peerId: EnginePeer.Id, mainGifts: ProfileGiftsContext, shownGifts: ProfileGiftsContext, parentController: ViewController?, willDelete: @escaping (StarGiftReference) -> Void, progress: @escaping (Int, Int) -> Void, finished: @escaping () -> Void) {
++        self.context = context
++        self.peerId = peerId
++        self.mainGifts = mainGifts
++        self.shownGifts = shownGifts
++        self.parentController = parentController
++        self.willDelete = willDelete
++        self.progress = progress
++        self.finished = finished
++    }
++    
++    private static func now() -> Int32 {
++        return Int32(Date().timeIntervalSince1970)
++    }
++    
++    static func canDelete(_ gift: Gift) -> Bool {
++        return gift.reference != nil && !gift.isRefunded
++    }
++    
++    static func canTransfer(_ gift: Gift) -> Bool {
++        guard case let .unique(uniqueGift) = gift.gift, canDelete(gift) else {
++            return false
++        }
++        return uniqueGift.hostPeerId == nil && (uniqueGift.resellAmounts ?? []).isEmpty && (gift.canTransferDate ?? 0) <= now()
++    }
++    
++    static func canSell(_ gift: Gift, accountPeerId: EnginePeer.Id) -> Bool {
++        guard case let .unique(uniqueGift) = gift.gift, canDelete(gift) else {
++            return false
++        }
++        return uniqueGift.hostPeerId == nil && uniqueGift.owner?.peerId == accountPeerId && (gift.canResaleDate ?? 0) <= now()
++    }
++    
++    static func canPin(_ gift: Gift) -> Bool {
++        guard case .unique = gift.gift else {
++            return false
++        }
++        return canDelete(gift)
++    }
++    
++    static func countText(_ count: Int) -> String {
++        let tens = count % 100
++        let ones = count % 10
++        let word: String
++        if tens >= 11 && tens <= 14 {
++            word = "подарков"
++        } else if ones == 1 {
++            word = "подарок"
++        } else if ones >= 2 && ones <= 4 {
++            word = "подарка"
++        } else {
++            word = "подарков"
++        }
++        return "\(count) \(word)"
++    }
++    
++    private var presentationData: PresentationData {
++        return self.context.sharedContext.currentPresentationData.with { $0 }
++    }
++    
++    private func skippedText(total: Int, count: Int, reason: String) -> String {
++        return count < total ? "\n\nПропущу \(DeltaGramGiftBatch.countText(total - count)): \(reason)" : ""
++    }
++    
++    private func ask(title: String, text: String, action: String, destructive: Bool = false, completion: @escaping () -> Void) {
++        self.parentController?.present(textAlertController(context: self.context, title: title, text: text, actions: [
++            TextAlertAction(type: .genericAction, title: self.presentationData.strings.Common_Cancel, action: {}),
++            TextAlertAction(type: destructive ? .destructiveAction : .defaultAction, title: action, action: completion)
++        ]), in: .window(.root))
++    }
++    
++    private func toast(_ text: String) {
++        self.parentController?.present(UndoOverlayController(presentationData: self.presentationData, content: .info(title: nil, text: text, timeout: nil, customUndoText: nil), elevatedLayout: true, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
++    }
++    
++    private func run(_ gifts: [Gift], title: String, step: @escaping (Gift, StarGiftReference, @escaping (StepResult) -> Void) -> Void) {
++        self.next(gifts, index: 0, done: 0, title: title, step: step)
++    }
++    
++    private func next(_ gifts: [Gift], index: Int, done: Int, title: String, step: @escaping (Gift, StarGiftReference, @escaping (StepResult) -> Void) -> Void) {
++        guard index < gifts.count, let reference = gifts[index].reference else {
++            self.finish(title: title, done: done, total: gifts.count, stopped: false)
++            return
++        }
++        self.progress(index, gifts.count)
++        step(gifts[index], reference, { result in
++            if case .stop = result {
++                self.finish(title: title, done: done, total: gifts.count, stopped: true)
++                return
++            }
++            var done = done
++            if case .done = result {
++                done += 1
++            }
++            Queue.mainQueue().after(0.06, {
++                self.next(gifts, index: index + 1, done: done, title: title, step: step)
++            })
++        })
++    }
++    
++    private func finish(title: String, done: Int, total: Int, stopped: Bool) {
++        if done == total {
++            self.toast("\(title): \(DeltaGramGiftBatch.countText(done))")
++        } else if total == 1 {
++            self.toast("Не удалось: сервер не разрешил это действие.")
++        } else {
++            self.toast("\(title): \(done) из \(total). " + (stopped ? "Остановлено, остальные подарки не тронуты." : "Остальные сервер не разрешил."))
++        }
++        self.finished()
++    }
++    
++    private func remove(_ reference: StarGiftReference) {
++        self.shownGifts.removeStarGifts(references: [reference])
++        if self.mainGifts !== self.shownGifts {
++            self.mainGifts.removeStarGifts(references: [reference])
++        }
++    }
++    
++    // MARK: Delete
++    
++    func delete(_ selected: [Gift]) {
++        let gifts = selected.filter(DeltaGramGiftBatch.canDelete)
++        guard let first = gifts.first else {
++            return
++        }
++        var uniqueCount = 0
++        for gift in gifts {
++            if case .unique = gift.gift {
++                uniqueCount += 1
++            }
++        }
++        let text: String
++        if gifts.count == 1, case let .unique(uniqueGift) = first.gift {
++            text = "NFT «\(uniqueGift.title) #\(uniqueGift.deltaGramNumber)» будет уничтожен навсегда. Вернуть его не сможет никто."
++        } else {
++            text = "Удалить \(DeltaGramGiftBatch.countText(gifts.count))" + (uniqueCount > 0 ? ", из них NFT: \(uniqueCount)" : "") + "?\n\nОни исчезнут навсегда, вернуть их не сможет никто."
++        }
++        self.ask(title: gifts.count == 1 ? "Удалить подарок" : "Удалить подарки", text: text, action: "Удалить", destructive: true, completion: {
++            self.run(gifts, title: "Удалено", step: { _, reference, completion in
++                let _ = (self.context.engine.payments.dgDeleteStarGift(reference: reference)
++                |> deliverOnMainQueue).startStandalone(next: { deleted in
++                    if deleted {
++                        self.willDelete(reference)
++                        self.remove(reference)
++                    }
++                    completion(deleted ? .done : .failed)
++                })
++            })
++        })
++    }
++    
++    // MARK: Transfer
++    
++    func transfer(_ selected: [Gift]) {
++        let gifts = selected.filter(DeltaGramGiftBatch.canTransfer)
++        guard !gifts.isEmpty else {
++            return
++        }
++        let stars = gifts.reduce(Int64(0), { $0 + max(0, $1.transferStars ?? 0) })
++        let controller = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(
++            context: self.context,
++            filter: [.onlyPrivateChats, .excludeSecretChats, .excludeSavedMessages, .excludeBots, .excludeDisabled, .doNotSearchMessages],
++            hasChatListSelector: true,
++            title: "Передать \(DeltaGramGiftBatch.countText(gifts.count))"
++        ))
++        controller.peerSelected = { [weak controller] peer, _ in
++            let presentationData = self.presentationData
++            let name = peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
++            controller?.dismiss()
++            if stars > 0, let balance = self.context.starsContext?.currentState?.balance, balance.value < stars {
++                self.toast("Не хватает звёзд: нужно \(stars) ★, на балансе \(balance.value) ★.")
++                return
++            }
++            self.ask(
++                title: "Передача подарков",
++                text: "Передать \(DeltaGramGiftBatch.countText(gifts.count)) пользователю \(name)?\n\n"
++                    + (stars > 0 ? "Стоимость передачи: \(stars) ★." : "Передача бесплатная.")
++                    + self.skippedText(total: selected.count, count: gifts.count, reason: "обычные, выставленные на продажу или пока не передаваемые."),
++                action: "Передать",
++                completion: {
++                    self.run(gifts, title: "Передано для \(name)", step: { gift, reference, completion in
++                        let _ = (self.context.engine.payments.transferStarGift(prepaid: (gift.transferStars ?? 0) <= 0, reference: reference, peerId: peer.id)
++                        |> deliverOnMainQueue).startStandalone(error: { error in
++                            switch error {
++                            case .disallowedStarGift:
++                                completion(.stop)
++                            case .generic:
++                                completion(.failed)
++                            }
++                        }, completed: {
++                            self.remove(reference)
++                            completion(.done)
++                        })
++                    })
++                    if stars > 0 {
++                        Queue.mainQueue().after(2.5, {
++                            self.context.starsContext?.load(force: true)
++                        })
++                    }
++                }
++            )
++        }
++        self.parentController?.push(controller)
++    }
++    
++    // MARK: Sell
++    
++    func sell(_ selected: [Gift]) {
++        let gifts = selected.filter { DeltaGramGiftBatch.canSell($0, accountPeerId: self.context.account.peerId) }
++        guard let first = gifts.first, case let .unique(uniqueGift) = first.gift else {
++            return
++        }
++        var dismissImpl: (() -> Void)?
++        let controller = self.context.sharedContext.makeStarGiftResellScreen(context: self.context, gift: uniqueGift, update: false, completion: { price in
++            dismissImpl?()
++            let priceText: String
++            switch price.currency {
++            case .stars:
++                priceText = "\(price.amount.value) ★"
++            case .ton:
++                priceText = "\(Double(price.amount.value) / 1000000000.0) TON"
++            }
++            self.ask(
++                title: "Продать \(DeltaGramGiftBatch.countText(gifts.count))",
++                text: "Каждый подарок будет выставлен за \(priceText)." + self.skippedText(total: selected.count, count: gifts.count, reason: "их сейчас нельзя продать."),
++                action: "Выставить",
++                completion: {
++                    self.run(gifts, title: "Выставлено на продажу", step: { _, reference, completion in
++                        let _ = (self.shownGifts.updateStarGiftResellPrice(reference: reference, price: price)
++                        |> deliverOnMainQueue).startStandalone(error: { _ in
++                            completion(.failed)
++                        }, completed: {
++                            completion(.done)
++                        })
++                    })
++                }
++            )
++        })
++        dismissImpl = { [weak controller] in
++            controller?.view.window?.endEditing(true)
++            (controller as? StarsWithdrawScreen)?.dismissAnimated()
++        }
++        self.parentController?.push(controller)
++    }
++    
++    // MARK: Pin
++    
++    func pin(_ selected: [Gift], pin: Bool, pinned: [StarGiftReference], limit: Int) {
++        let references = selected.filter(DeltaGramGiftBatch.canPin).compactMap { $0.reference }
++        guard !references.isEmpty else {
++            return
++        }
++        if pin && references.count > limit {
++            self.toast("Закрепить можно не больше \(limit). Сейчас выбрано: \(references.count).")
++            return
++        }
++        let others = pinned.filter { !references.contains($0) }
++        let kept = pin ? Array(others.prefix(limit - references.count)) : others
++        let apply = {
++            self.mainGifts.updatePinnedToTopStarGifts(references: pin ? kept + references : kept)
++            self.toast((pin ? "Закреплено: " : "Откреплено: ") + DeltaGramGiftBatch.countText(references.count))
++            self.finished()
++        }
++        if kept.count < others.count {
++            self.ask(
++                title: "Закрепить подарки",
++                text: "Закрепить можно не больше \(limit). Чтобы закрепить выбранные, открепится: \(DeltaGramGiftBatch.countText(others.count - kept.count)).",
++                action: "Закрепить",
++                completion: apply
++            )
++        } else {
++            apply()
++        }
++    }
++}
++
++/// DeltaGram: the panel shown while several gifts are being selected.
++final class DeltaGramGiftSelectBar: UIView {
++    enum Action: Int {
++        case close
++        case all
++        case transfer
++        case sell
++        case pin
++        case delete
++    }
++    
++    static let height: CGFloat = 108.0
++    
++    private let titleLabel = UILabel()
++    private let closeButton = UIButton(type: .system)
++    private let allButton = UIButton(type: .system)
++    private var buttons: [UIControl] = []
++    private var icons: [UIImageView] = []
++    private var labels: [UILabel] = []
++    private let action: (Action) -> Void
++    private var isBusy = false
++    
++    init(action: @escaping (Action) -> Void) {
++        self.action = action
++        
++        super.init(frame: CGRect())
++        
++        self.layer.cornerRadius = 24.0
++        self.layer.shadowColor = UIColor.black.cgColor
++        self.layer.shadowOpacity = 0.18
++        self.layer.shadowRadius = 14.0
++        self.layer.shadowOffset = CGSize(width: 0.0, height: 4.0)
++        
++        self.titleLabel.font = Font.semibold(15.0)
++        self.titleLabel.textAlignment = .center
++        self.titleLabel.adjustsFontSizeToFitWidth = true
++        self.titleLabel.minimumScaleFactor = 0.7
++        self.addSubview(self.titleLabel)
++        
++        self.closeButton.setTitle("Отмена", for: .normal)
++        self.closeButton.tag = Action.close.rawValue
++        self.allButton.setTitle("Выбрать все", for: .normal)
++        self.allButton.tag = Action.all.rawValue
++        for button in [self.closeButton, self.allButton] {
++            button.titleLabel?.font = Font.medium(15.0)
++            button.addTarget(self, action: #selector(self.pressed(_:)), for: .touchUpInside)
++            self.addSubview(button)
++        }
++        
++        for (action, title) in [(Action.transfer, "Передать"), (Action.sell, "Продать"), (Action.pin, "Закрепить"), (Action.delete, "Удалить")] {
++            let button = UIControl()
++            button.tag = action.rawValue
++            button.isAccessibilityElement = true
++            button.accessibilityTraits = .button
++            button.accessibilityLabel = title
++            button.addTarget(self, action: #selector(self.pressed(_:)), for: .touchUpInside)
++            let icon = UIImageView()
++            icon.contentMode = .center
++            let label = UILabel()
++            label.text = title
++            label.font = Font.medium(11.0)
++            label.textAlignment = .center
++            button.addSubview(icon)
++            button.addSubview(label)
++            self.addSubview(button)
++            self.buttons.append(button)
++            self.icons.append(icon)
++            self.labels.append(label)
++        }
++    }
++    
++    required init?(coder: NSCoder) {
++        preconditionFailure()
++    }
++    
++    @objc private func pressed(_ sender: UIControl) {
++        guard let action = Action(rawValue: sender.tag) else {
++            return
++        }
++        if self.isBusy && action != .close {
++            return
++        }
++        self.action(action)
++    }
++    
++    func update(theme: PresentationTheme, gifts: [ProfileGiftsContext.State.StarGift], accountPeerId: EnginePeer.Id, canPin: Bool, busyText: String?) {
++        self.isBusy = busyText != nil
++        self.backgroundColor = theme.list.itemBlocksBackgroundColor
++        self.titleLabel.textColor = theme.list.itemPrimaryTextColor
++        self.titleLabel.text = busyText ?? "Выбрано: \(gifts.count)"
++        self.closeButton.setTitleColor(theme.list.itemAccentColor, for: .normal)
++        self.allButton.setTitleColor(theme.list.itemAccentColor, for: .normal)
++        self.allButton.alpha = self.isBusy ? 0.4 : 1.0
++        
++        let unpin = DeltaGramGiftSelectBar.isUnpin(gifts)
++        self.labels[2].text = unpin ? "Открепить" : "Закрепить"
++        self.buttons[2].accessibilityLabel = self.labels[2].text
++        let enabled = [
++            gifts.contains(where: DeltaGramGiftBatch.canTransfer),
++            gifts.contains(where: { DeltaGramGiftBatch.canSell($0, accountPeerId: accountPeerId) }),
++            canPin && gifts.contains(where: DeltaGramGiftBatch.canPin),
++            gifts.contains(where: DeltaGramGiftBatch.canDelete)
++        ]
++        let names = ["Peer Info/TransferIcon", "Premium/Collectible/Sell", unpin ? "Chat/Context Menu/Unpin" : "Chat/Context Menu/Pin", "Chat/Context Menu/Delete"]
++        for i in 0 ..< self.buttons.count {
++            let color = i == 3 ? theme.list.itemDestructiveColor : theme.list.itemPrimaryTextColor
++            self.icons[i].image = generateTintedImage(image: UIImage(bundleImageName: names[i]), color: color)
++            self.labels[i].textColor = color
++            let isEnabled = enabled[i] && !self.isBusy
++            self.buttons[i].isEnabled = isEnabled
++            self.buttons[i].alpha = isEnabled ? 1.0 : 0.35
++        }
++    }
++    
++    static func isUnpin(_ gifts: [ProfileGiftsContext.State.StarGift]) -> Bool {
++        return !gifts.isEmpty && gifts.allSatisfy { $0.pinnedToTop }
++    }
++    
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        
++        let size = self.bounds.size
++        self.closeButton.frame = CGRect(x: 8.0, y: 0.0, width: 84.0, height: 44.0)
++        self.allButton.frame = CGRect(x: size.width - 118.0, y: 0.0, width: 110.0, height: 44.0)
++        self.titleLabel.frame = CGRect(x: 94.0, y: 0.0, width: max(0.0, size.width - 94.0 - 120.0), height: 44.0)
++        let width = size.width / CGFloat(self.buttons.count)
++        for i in 0 ..< self.buttons.count {
++            self.buttons[i].frame = CGRect(x: CGFloat(i) * width, y: 44.0, width: width, height: size.height - 44.0)
++            self.icons[i].frame = CGRect(x: 0.0, y: 4.0, width: width, height: 30.0)
++            self.labels[i].frame = CGRect(x: 0.0, y: 36.0, width: width, height: 16.0)
++        }
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift
+new file mode 100644
+index 00000000..be59ad27
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftDust.swift
+@@ -0,0 +1,292 @@
++import Foundation
++import UIKit
++
++/// DeltaGram: a deleted gift crumbles into dust that falls, slides down the slopes and piles up on the other grains.
++/// The same algorithm as in the desktop (deltagram_dust_sim.h) and Android (DeltagramGiftDust.java) clients.
++final class DeltaGramGiftDustView: UIView {
++    private struct Grain {
++        var x: Float
++        var y: Float
++        var vx: Float
++        var vy: Float
++        var wait: Float
++        var fade: Float
++        var color: UInt32
++        var settled: Bool
++    }
++    
++    private static weak var current: DeltaGramGiftDustView?
++    
++    private static let grainSize: CGFloat = 2.0
++    private static let scale = 2
++    private static let gravity: Float = 900.0
++    private static let maxSpeed: Float = 620.0
++    private static let hold: Float = 0.7
++    private static let fadeDuration: Float = 0.7
++    
++    private let columns: Int
++    private let rows: Int
++    private var occupied: [Bool]
++    private var pixels: [UInt32]
++    private var grains: [Grain] = []
++    private var moving = 0
++    private var rest: Float = 0.0
++    private var lastTimestamp: CFTimeInterval = 0.0
++    private var displayLink: CADisplayLink?
++    private var seed: UInt32 = 0x9E3779B9
++    
++    /// `area`: where the dust may fall, in the window's coordinates.
++    static func play(view: UIView, area: CGRect, window: UIWindow) {
++        let area = area.integral
++        guard area.width >= 8.0, area.height >= 8.0, !view.bounds.isEmpty else {
++            return
++        }
++        let width = max(1, Int(view.bounds.width / grainSize))
++        let height = max(1, Int(view.bounds.height / grainSize))
++        var colors = [UInt32](repeating: 0, count: width * height)
++        let format = UIGraphicsImageRendererFormat()
++        format.scale = 1.0
++        format.opaque = false
++        let snapshot = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
++            view.drawHierarchy(in: CGRect(x: 0.0, y: 0.0, width: CGFloat(width), height: CGFloat(height)), afterScreenUpdates: false)
++        }
++        guard let image = snapshot.cgImage else {
++            return
++        }
++        let drawn = colors.withUnsafeMutableBytes { buffer -> Bool in
++            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: DeltaGramGiftDustView.bitmapInfo) else {
++                return false
++            }
++            context.draw(image, in: CGRect(x: 0.0, y: 0.0, width: CGFloat(width), height: CGFloat(height)))
++            return true
++        }
++        guard drawn else {
++            return
++        }
++        
++        let dustView: DeltaGramGiftDustView
++        if let current = DeltaGramGiftDustView.current, current.superview === window, current.frame == area {
++            dustView = current
++            window.bringSubviewToFront(current)
++        } else {
++            dustView = DeltaGramGiftDustView(area: area)
++            window.addSubview(dustView)
++            DeltaGramGiftDustView.current = dustView
++        }
++        let origin = view.convert(CGPoint(), to: window)
++        dustView.add(colors: colors, width: width, height: height, left: Int((origin.x - area.minX) / grainSize), top: Int((origin.y - area.minY) / grainSize))
++    }
++    
++    private static var bitmapInfo: UInt32 {
++        return CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
++    }
++    
++    private init(area: CGRect) {
++        self.columns = max(1, Int(area.width / DeltaGramGiftDustView.grainSize))
++        self.rows = max(1, Int(area.height / DeltaGramGiftDustView.grainSize))
++        self.occupied = [Bool](repeating: false, count: self.columns * self.rows)
++        self.pixels = [UInt32](repeating: 0, count: self.columns * self.rows * DeltaGramGiftDustView.scale * DeltaGramGiftDustView.scale)
++        
++        super.init(frame: area)
++        
++        self.isUserInteractionEnabled = false
++        self.accessibilityElementsHidden = true
++        self.backgroundColor = nil
++        self.isOpaque = false
++        self.layer.magnificationFilter = .nearest
++        self.layer.contentsGravity = .resize
++        self.layer.zPosition = 1000.0
++    }
++    
++    required init?(coder: NSCoder) {
++        preconditionFailure()
++    }
++    
++    private final class LinkTarget: NSObject {
++        weak var view: DeltaGramGiftDustView?
++        
++        init(view: DeltaGramGiftDustView) {
++            self.view = view
++        }
++        
++        @objc func tick(_ link: CADisplayLink) {
++            if let view = self.view {
++                view.tick(timestamp: link.timestamp)
++            } else {
++                link.invalidate()
++            }
++        }
++    }
++    
++    private func add(colors: [UInt32], width: Int, height: Int, left: Int, top: Int) {
++        self.grains.reserveCapacity(self.grains.count + width * height)
++        for row in 0 ..< height {
++            for column in 0 ..< width {
++                let color = colors[row * width + column]
++                let x = left + column
++                let y = top + row
++                if (color >> 24) < 40 || x < 0 || x >= self.columns || y < 0 || y >= self.rows {
++                    continue
++                }
++                self.grains.append(Grain(
++                    x: Float(x) + 0.5,
++                    y: Float(y) + 0.5,
++                    vx: (self.random() - 0.5) * 90.0,
++                    vy: -self.random() * 110.0,
++                    wait: 0.45 * Float(column) / Float(width) + 0.3 * self.random(),
++                    fade: self.random(),
++                    color: color,
++                    settled: false
++                ))
++                self.moving += 1
++            }
++        }
++        self.rest = 0.0
++        self.render()
++        if self.displayLink == nil {
++            let displayLink = CADisplayLink(target: LinkTarget(view: self), selector: #selector(LinkTarget.tick(_:)))
++            displayLink.add(to: .main, forMode: .common)
++            self.displayLink = displayLink
++        }
++    }
++    
++    private func tick(timestamp: CFTimeInterval) {
++        let dt = self.lastTimestamp == 0.0 ? Float(0.016) : Float(min(timestamp - self.lastTimestamp, 0.05))
++        self.lastTimestamp = timestamp
++        if self.moving > 0 {
++            for i in 0 ..< self.grains.count {
++                if !self.grains[i].settled {
++                    self.move(i, dt)
++                }
++            }
++        } else {
++            self.rest += dt
++        }
++        if self.rest >= DeltaGramGiftDustView.hold + DeltaGramGiftDustView.fadeDuration {
++            self.displayLink?.invalidate()
++            self.displayLink = nil
++            self.removeFromSuperview()
++            return
++        }
++        self.render()
++    }
++    
++    private func random() -> Float {
++        self.seed ^= self.seed << 13
++        self.seed ^= self.seed >> 17
++        self.seed ^= self.seed << 5
++        return Float(self.seed & 0xFFFFFF) / Float(0x1000000)
++    }
++    
++    private func isBusy(_ x: Int, _ y: Int) -> Bool {
++        if x < 0 || x >= self.columns || y >= self.rows {
++            return true
++        }
++        return y >= 0 && self.occupied[y * self.columns + x]
++    }
++    
++    private func settle(_ grain: inout Grain, _ x: Int, _ y: Int) {
++        var y = y
++        while y > 0 && self.isBusy(x, y) {
++            y -= 1
++        }
++        grain.x = Float(x) + 0.5
++        grain.y = Float(y) + 0.5
++        grain.settled = true
++        if y >= 0 {
++            self.occupied[y * self.columns + x] = true
++        }
++        self.moving -= 1
++    }
++    
++    private func move(_ index: Int, _ dt: Float) {
++        var grain = self.grains[index]
++        defer {
++            self.grains[index] = grain
++        }
++        if grain.wait > 0.0 {
++            grain.wait -= dt
++            return
++        }
++        grain.vy = min(grain.vy + DeltaGramGiftDustView.gravity * dt, DeltaGramGiftDustView.maxSpeed)
++        grain.vx *= max(0.0, 1.0 - 1.6 * dt)
++        grain.x += grain.vx * dt
++        let maxX = Float(self.columns) - 0.5
++        if grain.x < 0.5 {
++            grain.x = 0.5
++            grain.vx *= -0.4
++        } else if grain.x > maxX {
++            grain.x = maxX
++            grain.vx *= -0.4
++        }
++        var x = max(0, min(Int(grain.x), self.columns - 1))
++        if grain.vy <= 0.0 {
++            grain.y += grain.vy * dt
++            return
++        }
++        let target = grain.y + grain.vy * dt
++        var y = Int(grain.y.rounded(.down))
++        if self.isBusy(x, y) {
++            self.settle(&grain, x, min(y, self.rows - 1))
++            return
++        }
++        let till = Int(target.rounded(.down))
++        while y < till {
++            if !self.isBusy(x, y + 1) {
++                y += 1
++                continue
++            }
++            let side = self.random() < 0.5 ? -1 : 1
++            if !self.isBusy(x + side, y + 1) && !self.isBusy(x + side, y) {
++                x += side
++            } else if !self.isBusy(x - side, y + 1) && !self.isBusy(x - side, y) {
++                x -= side
++            } else {
++                self.settle(&grain, x, y)
++                return
++            }
++            y += 1
++            grain.x = Float(x) + 0.5
++            grain.vx *= 0.5
++            grain.vy = max(grain.vy * 0.75, 90.0)
++        }
++        grain.y = target
++    }
++    
++    private func render() {
++        let gone = (self.rest - DeltaGramGiftDustView.hold) / DeltaGramGiftDustView.fadeDuration
++        let scale = DeltaGramGiftDustView.scale
++        let stride = self.columns * scale
++        let lines = self.rows * scale
++        let grains = self.grains
++        let image = self.pixels.withUnsafeMutableBufferPointer { pixels -> CGImage? in
++            pixels.update(repeating: 0)
++            for grain in grains {
++                if grain.fade < gone {
++                    continue
++                }
++                let left = max(0, Int((grain.x - 0.5) * Float(scale)))
++                let top = Int(((grain.y - 0.5) * Float(scale)).rounded(.down))
++                let bottom = min(top + scale, lines)
++                let right = min(left + scale, stride)
++                var row = max(0, top)
++                while row < bottom {
++                    var column = left
++                    while column < right {
++                        pixels[row * stride + column] = grain.color
++                        column += 1
++                    }
++                    row += 1
++                }
++            }
++            guard let context = CGContext(data: pixels.baseAddress, width: stride, height: lines, bitsPerComponent: 8, bytesPerRow: stride * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: DeltaGramGiftDustView.bitmapInfo) else {
++                return nil
++            }
++            return context.makeImage()
++        }
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        self.layer.contents = image
++        CATransaction.commit()
++    }
++}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftLayout.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftLayout.swift
 new file mode 100644
 index 00000000..e0ca837d
@@ -35304,10 +36194,26 @@ index 3ec904d2..64613131 100644
                      environment: {},
                      containerSize: availableSize
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565..5426ef08 100644
+index 08011565..30458e22 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-@@ -132,6 +132,11 @@ final class GiftsListView: UIView {
+@@ -26,7 +26,6 @@ import UndoUI
+ import LottieComponent
+ import ButtonComponent
+ import ContextUI
+-import DustEffect
+ 
+ final class GiftsListView: UIView {
+     /// v2: the page's colour around the tiles (the pane's, `PeerInfoIslandPane`), which a Sale ribbon's outline takes; nil:
+@@ -79,7 +78,6 @@ final class GiftsListView: UIView {
+     private var starsItems: [AnyHashable: (StarGiftReference?, ComponentView<Empty>)] = [:]
+     
+     private var deletedReferences = Set<StarGiftReference>()
+-    private var dustEffectLayer: DustEffectLayer?
+ 
+     private(set) var resultsAreEmpty = false
+     private var filteredResultsAreEmpty = false
+@@ -132,6 +130,11 @@ final class GiftsListView: UIView {
      
      private var reorderRecognizer: ReorderGestureRecognizer?
      
@@ -35319,7 +36225,15 @@ index 08011565..5426ef08 100644
      let maxPinnedCount: Int
      
      var contextAction: ((ProfileGiftsContext.State.StarGift, UIView, ContextGesture) -> Void)?
-@@ -306,7 +311,7 @@ final class GiftsListView: UIView {
+@@ -209,6 +212,7 @@ final class GiftsListView: UIView {
+                 self.ready.set(.single(true))
+             }
+             
++            self.dgContinueSelectAll()
+             let _ = self.updateScrolling(transition: isFirstTime ? .immediate : .easeInOut(duration: 0.25))
+             
+             if !self.deletedReferences.isEmpty {
+@@ -306,7 +310,7 @@ final class GiftsListView: UIView {
          
      func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          for (id, visibleItem) in self.starsItems {
@@ -35328,7 +36242,7 @@ index 08011565..5426ef08 100644
                  return (id, visibleItem.1)
              }
          }
-@@ -324,6 +329,105 @@ final class GiftsListView: UIView {
+@@ -324,6 +328,105 @@ final class GiftsListView: UIView {
          }
      }
      
@@ -35434,7 +36348,7 @@ index 08011565..5426ef08 100644
      func endReordering() {
          if let parentController = self.parentController as? PeerInfoScreen {
              parentController.togglePaneIsReordering(isReordering: false)
-@@ -355,6 +459,19 @@ final class GiftsListView: UIView {
+@@ -355,6 +458,19 @@ final class GiftsListView: UIView {
                          }
                      }
                      self.profileGifts.updatePinnedToTopStarGifts(references: pinnedReferences)
@@ -35454,7 +36368,7 @@ index 08011565..5426ef08 100644
                  }
                  
                  Queue.mainQueue().after(1.0) {
-@@ -363,6 +480,9 @@ final class GiftsListView: UIView {
+@@ -363,6 +479,9 @@ final class GiftsListView: UIView {
                  }
              }
              
@@ -35464,7 +36378,7 @@ index 08011565..5426ef08 100644
              self.updateScrolling(transition: animated ? .spring(duration: 0.4) : .immediate)
          }
      }
-@@ -420,6 +540,15 @@ final class GiftsListView: UIView {
+@@ -420,6 +539,15 @@ final class GiftsListView: UIView {
              let maxPinnedIndex: Int?
              if self.isCollection {
                  maxPinnedIndex = items.count - 1
@@ -35480,7 +36394,97 @@ index 08011565..5426ef08 100644
              } else {
                  maxPinnedIndex = items.lastIndex(where: { $0.pinnedToTop })
              }
-@@ -518,12 +647,21 @@ final class GiftsListView: UIView {
+@@ -455,35 +583,66 @@ final class GiftsListView: UIView {
+     }
+     
+     private func playDustEffect(itemView: UIView) {
+-        guard itemView.window != nil, !itemView.bounds.isEmpty else {
++        defer {
+             itemView.removeFromSuperview()
++        }
++        // DeltaGram: the gift falls apart into dust that piles up at the bottom of the visible part of the list.
++        guard let window = itemView.window, let container = self.superview else {
+             return
+         }
+-        let renderer = UIGraphicsImageRenderer(bounds: itemView.bounds)
+-        let image = renderer.image { _ in
+-            itemView.drawHierarchy(in: itemView.bounds, afterScreenUpdates: false)
++        var area = container.convert(container.bounds, to: window).intersection(window.bounds)
++        guard !area.isNull else {
++            return
+         }
+-        
+-        let dustEffectLayer: DustEffectLayer
+-        if let current = self.dustEffectLayer {
+-            dustEffectLayer = current
+-        } else {
+-            dustEffectLayer = DustEffectLayer()
+-            dustEffectLayer.frame = self.visibleBounds ?? self.bounds
+-            dustEffectLayer.zPosition = 10.0
+-            dustEffectLayer.becameEmpty = { [weak self] in
+-                guard let self else {
+-                    return
+-                }
+-                self.dustEffectLayer?.removeFromSuperlayer()
+-                self.dustEffectLayer = nil
++        area.size.height = min(area.maxY, window.bounds.height - window.safeAreaInsets.bottom) - area.minY
++        DeltaGramGiftDustView.play(view: itemView, area: area, window: window)
++    }
++    
++    // DeltaGram: several gifts of the profile are being selected.
++    private(set) var dgSelecting = false
++    private var dgSelectAllPending = false
++    
++    func dgSetSelecting(_ selecting: Bool, first: ProfileGiftsContext.State.StarGift? = nil) {
++        self.dgSelecting = selecting
++        self.dgSelectAllPending = false
++        self.selectedItemIds.removeAll()
++        self.selectedItemsMap.removeAll()
++        if selecting, let first, let itemId = first.reference?.stringValue {
++            self.selectedItemIds.insert(itemId)
++            self.selectedItemsMap[itemId] = first
++        }
++        self.updateScrolling(transition: .easeInOut(duration: 0.25))
++        self.selectionUpdated()
++    }
++    
++    func dgSelectAll() {
++        self.dgSelectAllPending = true
++        self.dgContinueSelectAll()
++        self.updateScrolling(transition: .easeInOut(duration: 0.25))
++    }
++    
++    private func dgContinueSelectAll() {
++        guard self.dgSelecting, self.dgSelectAllPending, let state = self.profileGifts.currentState else {
++            return
++        }
++        for gift in state.filteredGifts {
++            if let itemId = gift.reference?.stringValue {
++                self.selectedItemIds.insert(itemId)
++                self.selectedItemsMap[itemId] = gift
+             }
+-            self.dustEffectLayer = dustEffectLayer
+-            self.layer.addSublayer(dustEffectLayer)
+         }
+-        dustEffectLayer.addItem(frame: itemView.frame.offsetBy(dx: -dustEffectLayer.frame.minX, dy: -dustEffectLayer.frame.minY), image: image)
+-        
+-        itemView.removeFromSuperview()
++        if case let .ready(canLoadMore, _) = state.dataState {
++            if canLoadMore {
++                self.profileGifts.loadMore()
++            } else {
++                self.dgSelectAllPending = false
++            }
++        }
++        self.selectionUpdated()
++    }
++    
++    func dgWillDelete(reference: StarGiftReference) {
++        self.deletedReferences.insert(reference)
+     }
+     
+     @discardableResult
+@@ -518,12 +677,21 @@ final class GiftsListView: UIView {
          let optionWidth = (params.size.width - itemsSideInset * 2.0 - optionSpacing * CGFloat(itemsInRow - 1)) / CGFloat(itemsInRow)
          
          let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
@@ -35502,7 +36506,7 @@ index 08011565..5426ef08 100644
              var isVisible = false
              if visibleBounds.intersects(itemFrame) {
                  isVisible = true
-@@ -586,7 +724,7 @@ final class GiftsListView: UIView {
+@@ -586,7 +754,7 @@ final class GiftsListView: UIView {
                          ribbonColor = .green
                      } else {
                          ribbonFont = .monospaced
@@ -35511,7 +36515,35 @@ index 08011565..5426ef08 100644
                          for attribute in gift.attributes {
                              if case let .backdrop(_, _, innerColor, outerColor, _, _, _) = attribute {
                                  ribbonColor = .custom(outerColor, innerColor)
-@@ -759,7 +897,7 @@ final class GiftsListView: UIView {
+@@ -625,7 +793,7 @@ final class GiftsListView: UIView {
+                             isSelected: self.selectedItemIds.contains(itemReferenceId),
+                             isPinned: !self.canSelect && product.pinnedToTop,
+                             isEditing: self.isReordering && !self.isCollection,
+-                            mode: self.canSelect && !isAdded ? .select : .profile,
++                            mode: (self.canSelect && !isAdded) || self.dgSelecting ? .select : .profile,
+                             tintsColors: self.tintsColors,
+                             baseTheme: self.tintsColors ? self.baseTheme?() : nil,
+                             // v2 (its look switch is on only there): glass tiles, as iOS 27's coloured glass buttons (the user,
+@@ -635,7 +803,17 @@ final class GiftsListView: UIView {
+                                 guard let self, !isAdded, let presentationData = self.currentParams?.presentationData else {
+                                     return
+                                 }
+-                                if self.canSelect {
++                                if self.dgSelecting {
++                                    if self.selectedItemIds.contains(itemReferenceId) {
++                                        self.selectedItemIds.remove(itemReferenceId)
++                                        self.dgSelectAllPending = false
++                                    } else if !itemReferenceId.isEmpty {
++                                        self.selectedItemIds.insert(itemReferenceId)
++                                        self.selectedItemsMap[itemReferenceId] = product
++                                    }
++                                    self.selectionUpdated()
++                                    self.updateScrolling(transition: .easeInOut(duration: 0.25))
++                                } else if self.canSelect {
+                                     if self.selectedItemIds.contains(itemReferenceId) {
+                                         self.selectedItemIds.remove(itemReferenceId)
+                                     } else {
+@@ -759,7 +937,7 @@ final class GiftsListView: UIView {
                                              
                                              var title = ""
                                              if case let .unique(uniqueGift) = product.gift {
@@ -35520,7 +36552,16 @@ index 08011565..5426ef08 100644
                                              }
                                              
                                              if pinnedToTop {
-@@ -796,7 +934,7 @@ final class GiftsListView: UIView {
+@@ -787,7 +965,7 @@ final class GiftsListView: UIView {
+                                     self.parentController?.push(controller)
+                                 }
+                             },
+-                            contextAction: self.isReordering || self.canSelect ? nil : { [weak self] view, gesture in
++                            contextAction: self.isReordering || self.canSelect || self.dgSelecting ? nil : { [weak self] view, gesture in
+                                 guard let self else {
+                                     return
+                                 }
+@@ -796,7 +974,7 @@ final class GiftsListView: UIView {
                          )
                      ),
                      environment: {},
@@ -35529,7 +36570,7 @@ index 08011565..5426ef08 100644
                  )
                  if let itemView = visibleItem.view {
                      if itemView.superview == nil {
-@@ -823,7 +961,7 @@ final class GiftsListView: UIView {
+@@ -823,7 +1001,7 @@ final class GiftsListView: UIView {
                          itemView.layer.allowsGroupOpacity = true
                      }
                      
@@ -35538,7 +36579,7 @@ index 08011565..5426ef08 100644
                          if itemView.layer.animation(forKey: "shaking_position") == nil {
                              itemView.layer.addReorderingShaking()
                          }
-@@ -867,6 +1005,9 @@ final class GiftsListView: UIView {
+@@ -867,6 +1045,9 @@ final class GiftsListView: UIView {
          }
          
          var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
@@ -35549,10 +36590,144 @@ index 08011565..5426ef08 100644
          let size = params.size
          let sideInset = params.sideInset
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c..73b86f04 100644
+index ce92654c..d0c9a435 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-@@ -344,6 +344,11 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -231,6 +231,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     
+     deinit {
+         self.collectionsDisposable?.dispose()
++        self.dgSelectBarLink?.invalidate()
+     }
+         
+     public override func didLoad() {
+@@ -336,6 +337,125 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.parentController?.present(promptController, in: .window(.root))
+     }
+     
++    // DeltaGram: actions with several gifts at once.
++    private var dgSelectBar: DeltaGramGiftSelectBar?
++    private var dgSelectBarLink: CADisplayLink?
++    private var dgBusyText: String?
++    
++    public func dgBeginSelecting() {
++        self.dgBeginSelecting(first: nil)
++    }
++    
++    private func dgBeginSelecting(first: ProfileGiftsContext.State.StarGift?) {
++        guard self.dgSelectBar == nil, !self.isReordering, self.currentParams != nil else {
++            return
++        }
++        let bar = DeltaGramGiftSelectBar(action: { [weak self] action in
++            self?.dgSelectBarAction(action)
++        })
++        self.dgSelectBar = bar
++        self.dgBusyText = nil
++        self.view.addSubview(bar)
++        bar.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
++        
++        let link = CADisplayLink(target: DGSelectBarLinkTarget(pane: self), selector: #selector(DGSelectBarLinkTarget.tick(_:)))
++        link.add(to: .main, forMode: .common)
++        self.dgSelectBarLink = link
++        
++        self.giftsListView.selectionUpdated = { [weak self] in
++            self?.dgUpdateSelectBar()
++        }
++        self.giftsListView.dgSetSelecting(true, first: first)
++        self.dgPlaceSelectBar()
++        self.updateScrolling(transition: .easeInOut(duration: 0.2))
++    }
++    
++    private func dgEndSelecting() {
++        guard let bar = self.dgSelectBar else {
++            return
++        }
++        self.dgSelectBar = nil
++        self.dgBusyText = nil
++        self.dgSelectBarLink?.invalidate()
++        self.dgSelectBarLink = nil
++        bar.isUserInteractionEnabled = false
++        bar.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2, removeOnCompletion: false, completion: { [weak bar] _ in
++            bar?.removeFromSuperview()
++        })
++        self.giftsListView.selectionUpdated = {}
++        self.giftsListView.dgSetSelecting(false)
++        self.updateScrolling(transition: .easeInOut(duration: 0.2))
++    }
++    
++    private func dgUpdateSelectBar() {
++        guard let bar = self.dgSelectBar, let presentationData = self.currentParams?.presentationData else {
++            return
++        }
++        var canPin = false
++        if case .all = self.currentCollection {
++            canPin = true
++        }
++        bar.update(theme: presentationData.theme, gifts: self.giftsListView.selectedItems, accountPeerId: self.context.account.peerId, canPin: canPin, busyText: self.dgBusyText)
++    }
++    
++    /// The pane reaches below the screen until the profile is scrolled up: the panel stays at the window's bottom.
++    fileprivate func dgPlaceSelectBar() {
++        guard let bar = self.dgSelectBar, let params = self.currentParams, let window = self.view.window else {
++            return
++        }
++        let bottom = window.convert(CGPoint(x: 0.0, y: window.bounds.height), to: self.view).y
++        let y = max(0.0, min(bottom, self.view.bounds.height) - max(12.0, params.bottomInset + 4.0) - DeltaGramGiftSelectBar.height)
++        let inset = params.sideInset + 12.0
++        let frame = CGRect(x: inset, y: y, width: max(0.0, params.size.width - inset * 2.0), height: DeltaGramGiftSelectBar.height)
++        if bar.frame != frame {
++            bar.frame = frame
++        }
++    }
++    
++    private func dgBatch(selecting: Bool) -> DeltaGramGiftBatch {
++        let listView = self.giftsListView
++        return DeltaGramGiftBatch(
++            context: self.context,
++            peerId: self.peerId,
++            mainGifts: self.profileGifts,
++            shownGifts: listView.profileGifts,
++            parentController: self.parentController,
++            willDelete: { [weak listView] reference in
++                listView?.dgWillDelete(reference: reference)
++            },
++            progress: { [weak self] done, total in
++                guard selecting, let self, self.dgSelectBar != nil else {
++                    return
++                }
++                self.dgBusyText = total > 1 ? "\(done) из \(total)…" : "Секунду…"
++                self.dgUpdateSelectBar()
++            },
++            finished: { [weak self] in
++                if selecting {
++                    self?.dgEndSelecting()
++                }
++            }
++        )
++    }
++    
++    private func dgSelectBarAction(_ action: DeltaGramGiftSelectBar.Action) {
++        let gifts = self.giftsListView.selectedItems
++        switch action {
++        case .close:
++            self.dgEndSelecting()
++        case .all:
++            self.giftsListView.dgSelectAll()
++        case .transfer:
++            self.dgBatch(selecting: true).transfer(gifts)
++        case .sell:
++            self.dgBatch(selecting: true).sell(gifts)
++        case .pin:
++            self.dgBatch(selecting: true).pin(gifts, pin: !DeltaGramGiftSelectBar.isUnpin(gifts), pinned: self.giftsListView.pinnedReferences, limit: self.giftsListView.maxPinnedCount)
++        case .delete:
++            self.dgBatch(selecting: true).delete(gifts)
++        }
++    }
++    
+     public func beginReordering() {
+         self.giftsListView.beginReordering()
+     }
+@@ -344,8 +464,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.giftsListView.endReordering()
      }
      
@@ -35563,8 +36738,11 @@ index ce92654c..73b86f04 100644
 +    
      public func updateIsReordering(isReordering: Bool, animated: Bool) {
          if self.isReordering != isReordering {
++            self.dgEndSelecting()
              self.isReordering = isReordering
-@@ -401,7 +406,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             
+             if let collections = self.collections {
+@@ -401,7 +527,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  var replacingTitle = ""
                  for gift in pinnedGifts {
                      if gift.reference == unpinnedReference, case let .unique(uniqueGift) = gift.gift {
@@ -35573,7 +36751,7 @@ index ce92654c..73b86f04 100644
                      }
                  }
                  
-@@ -413,7 +418,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -413,7 +539,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  
                  var title = ""
                  if case let .unique(uniqueGift) = gift.gift {
@@ -35582,7 +36760,29 @@ index ce92654c..73b86f04 100644
                  }
                                                         
                  let _ = self.scrollToTop()
-@@ -1084,7 +1089,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +557,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         guard self.currentCollection != collection else {
+             return
+         }
++        self.dgEndSelecting()
+         var animateRight = false
+         if case let .collection(currentId) = self.currentCollection {
+             if case let .collection(nextId) = collection {
+@@ -947,6 +1074,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             
+             ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
+             
++            panelContentContainer.isHidden = self.dgSelectBar != nil
++            if self.dgSelectBar != nil {
++                contentHeight += 44.0
++                self.dgPlaceSelectBar()
++                self.dgUpdateSelectBar()
++            }
++            
+             contentHeight += bottomPanelHeight
+             bottomScrollInset = bottomPanelHeight - 40.0
+             contentHeight += params.bottomInset
+@@ -1084,7 +1218,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                              case let .generic(gift):
                                  giftFile = gift.file
                              case let .unique(uniqueGift):
@@ -35591,7 +36791,19 @@ index ce92654c..73b86f04 100644
                                  for attribute in uniqueGift.attributes {
                                      if case let .model(_, file, _, _) = attribute {
                                          giftFile = file
-@@ -1152,7 +1157,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1126,6 +1260,11 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         }
+         
+         if canManage {
++            items.append(.action(ContextMenuActionItem(text: "Выбрать", icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
++                c?.dismiss(completion: { [weak self] in
++                    self?.dgBeginSelecting(first: gift)
++                })
++            })))
+             if case .unique = gift.gift, case .all = self.currentCollection {
+                 items.append(.action(ContextMenuActionItem(text: gift.pinnedToTop ? strings.PeerInfo_Gifts_Context_Unpin : strings.PeerInfo_Gifts_Context_Pin, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: gift.pinnedToTop ? "Chat/Context Menu/Unpin" : "Chat/Context Menu/Pin"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
+                     c?.dismiss(completion: { [weak self] in
+@@ -1152,7 +1291,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                          } else {
                              var title = ""
                              if case let .unique(uniqueGift) = gift.gift {
@@ -35600,7 +36812,7 @@ index ce92654c..73b86f04 100644
                              }
                              toastTitle = strings.PeerInfo_Gifts_ToastPinned_TitleNew(title).string
                              toastText = strings.PeerInfo_Gifts_ToastPinned_Text
-@@ -1180,6 +1185,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1180,6 +1319,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })))
              }
              
@@ -35617,7 +36829,22 @@ index ce92654c..73b86f04 100644
              if case let .unique(uniqueGift) = gift.gift, self.peerId == self.context.account.peerId {
                  items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Wear, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/WearIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1440,7 +1455,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1422,6 +1571,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             }
+         }
+         
++        if canManage && DeltaGramGiftBatch.canDelete(gift) {
++            items.append(.action(ContextMenuActionItem(text: strings.Gift_View_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { [weak self] c, _ in
++                c?.dismiss(completion: { [weak self] in
++                    self?.dgBatch(selecting: false).delete([gift])
++                })
++            })))
++        }
++        
+         if canManage, case let .collection(id) = self.currentCollection {
+             items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_RemoveFromCollection, textColor: .destructive, textLayout: .twoLinesMax, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/Gifts/RemoveFromCollection"), color: theme.contextMenu.destructiveColor) }, action: { [weak self] c, f in
+                 f(.default)
+@@ -1440,7 +1597,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  case let .generic(gift):
                      giftFile = gift.file
                  case let .unique(uniqueGift):
@@ -35626,6 +36853,29 @@ index ce92654c..73b86f04 100644
                      for attribute in uniqueGift.attributes {
                          if case let .model(_, file, _, _) = attribute {
                              giftFile = file
+@@ -1586,6 +1743,22 @@ private func cancelContextGestures(view: UIView) {
+     }
+ }
+ 
++private final class DGSelectBarLinkTarget: NSObject {
++    private weak var pane: PeerInfoGiftsPaneNode?
++    
++    init(pane: PeerInfoGiftsPaneNode) {
++        self.pane = pane
++    }
++    
++    @objc func tick(_ link: CADisplayLink) {
++        if let pane = self.pane {
++            pane.dgPlaceSelectBar()
++        } else {
++            link.invalidate()
++        }
++    }
++}
++
+ private final class ContextControllerContentSourceImpl: ContextControllerContentSource {
+     let controller: ViewController
+     weak var sourceView: UIView?
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
 index 91b084cd..40ee1077 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
@@ -35641,7 +36891,7 @@ index 91b084cd..40ee1077 100644
      /// the business hours' and location's setup screens and their removal.
      case editPhoneNumber
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
-index 0d4c4466..8904c519 100644
+index 0d4c4466..b367be8a 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBarMenus.swift
 @@ -140,7 +140,7 @@ public func profileGiftFilters(_ current: Set<ProfileGiftFilter>, toggling filte
@@ -35653,13 +36903,14 @@ index 0d4c4466..8904c519 100644
      var entries: [ProfileMenuEntry] = []
      if canManage {
          if isInAll {
-@@ -180,5 +180,15 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
+@@ -180,5 +180,16 @@ public func profileGiftsSortMenu(shareCollectionLink: String?, isSortedByValue:
              entries.append(.item(ProfileMenuItem(kind: .giftFilter(filter), action: .toggleGiftFilter(filter, only: false), isChecked: filters.contains(filter), keepsMenuOpen: true, longPressAction: .toggleGiftFilter(filter, only: true))))
          }
      }
 +    // DeltaGram: the account's own gifts, shown or hidden at once on the server.
 +    if isOwnProfile {
 +        entries.append(.separator)
++        entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: "select"), action: .deltaGramGiftVisibility(mode: "select"))))
 +        if isInAll {
 +            entries.append(.item(ProfileMenuItem(kind: .deltaGramGiftVisibility(mode: "reorder_all"), action: .deltaGramGiftVisibility(mode: "reorder_all"))))
 +        }
@@ -35782,14 +37033,17 @@ index 081ffcc1..b8889d08 100644
                  return
              }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
-index 58fa87d3..3f9e6dad 100644
+index 58fa87d3..7a957d4b 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
-@@ -297,6 +297,22 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
+@@ -297,6 +297,25 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_Reorder, icon: contextIcon("ReorderItems"), dismissesWithoutContent: false)
      case .deleteGiftCollection:
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_DeleteCollection, icon: contextIcon("Delete", destructive: true), dismissesWithoutContent: false)
 +    case let .deltaGramGiftVisibility(mode):
++        if mode == "select" {
++            return ProfileMenuItemAppearance(text: "Выбрать несколько", icon: contextIcon("Select"), dismissesWithoutContent: false)
++        }
 +        if mode == "reorder_all" {
 +            return ProfileMenuItemAppearance(text: "Изменить расположение подарков", icon: contextIcon("ReorderItems"), dismissesWithoutContent: false)
 +        }
@@ -35809,7 +37063,7 @@ index 58fa87d3..3f9e6dad 100644
          return ProfileMenuItemAppearance(text: strings.PeerInfo_Gifts_ShareCollection, icon: contextIcon("Forward"), dismissesWithoutContent: false)
      case .sortGiftsByValue:
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
-index 6419b882..2204ca95 100644
+index 6419b882..2b2b0a14 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfilePaneMenus.swift
 @@ -12,6 +12,8 @@ import PeerInfoPaneNode
@@ -35821,12 +37075,14 @@ index 6419b882..2204ca95 100644
  
  /// The bar keys' menus and the media calendar (report K §2.1, §3.2–§3.3): Media's More (zoom, calendar, content), Gifts'
  /// Sort (sorting, filters, a collection's link), the calendar with its day previews, and the fast-scrolling tooltip.
-@@ -113,6 +115,12 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -113,6 +115,14 @@ final class ProfilePaneMenus: ProfileActionHandler {
              (self.currentPaneNode as? PeerInfoStoryPaneNode)?.presentDeleteCurrentStoryFolder()
          case let .deleteGiftCollection(id):
              (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.deleteCollection(id: id)
 +        case let .deltaGramGiftVisibility(mode):
-+            if mode == "reorder_all" {
++            if mode == "select" {
++                (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.dgBeginSelecting()
++            } else if mode == "reorder_all" {
 +                (self.currentPaneNode as? PeerInfoGiftsPaneNode)?.dgBeginReorderAll()
 +            } else {
 +                self.updateDeltaGramGiftVisibility(mode: mode)
@@ -35834,7 +37090,7 @@ index 6419b882..2204ca95 100644
          default:
              return false
          }
-@@ -355,6 +363,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -355,6 +365,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
              canManage = true
          }
          let isCollection = giftsContext.collectionId != nil
@@ -35842,7 +37098,7 @@ index 6419b882..2204ca95 100644
          let menuState: Signal<(ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool), NoError> = giftsContext.state
          |> map { state -> (ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool) in
              // Reorder: pinned gifts, or a collection (PGM:37-47).
-@@ -367,7 +376,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -367,7 +378,7 @@ final class ProfilePaneMenus: ProfileActionHandler {
          |> deliverOnMainQueue
          |> map { [weak self] (filter: ProfileGiftsContext.Filters, sorting: ProfileGiftsContext.Sorting, canReorder: Bool) -> [ProfileMenuEntry] in
              self?.currentGiftFilter = filter
@@ -35851,7 +37107,7 @@ index 6419b882..2204ca95 100644
          }
          // A touch outside the menu only dismisses it, on the bar too: the key does not open the menu again.
          self.barMenu = self.menuPresenter?.present(entries, tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: { _, _ in
-@@ -375,6 +384,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
+@@ -375,6 +386,38 @@ final class ProfilePaneMenus: ProfileActionHandler {
          }, dismissed: {})
      }
  
