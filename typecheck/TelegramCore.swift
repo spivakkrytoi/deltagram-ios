@@ -32,12 +32,23 @@ public final class TelegramEngine {
         public func fetch(reference: MediaResourceReference, userLocation: MediaResourceUserLocation, userContentType: MediaResourceUserContentType, range: (Range<Int64>, Int)? = nil) -> Signal<FetchResourceSourceType, FetchResourceError> { fatalError() }
         public func fetch(reference: MediaResourceReference, userLocation: MediaResourceUserLocation, userContentType: MediaResourceUserContentType, ranges: [(Range<Int64>, Int)]?) -> Signal<FetchResourceSourceType, FetchResourceError> { fatalError() }
         public func data(resource: EngineMediaResource, pathExtension: String? = nil, waitUntilFetchStatus: Bool = false, incremental: Bool = false, attemptSynchronously: Bool = false) -> Signal<EngineMediaResource.ResourceData, NoError> { fatalError() } }
+    public final class Wallet { public func getNfts(offset: String, limit: Int32 = 20) -> Signal<WalletNfts, WalletGetNftsError> { fatalError() } }
+    public final class Payments { public func displayStarGift(peerId: PeerId?, slug: String) -> Signal<Never, DisplayStarGiftError> { fatalError() } }
+    public var wallet: Wallet { fatalError() }
+    public var payments: Payments { fatalError() }
     public var messages: Messages { fatalError() }
     public var resources: Resources { fatalError() }
 }
 public func deltaGramAuthorizationHeader(account: Account, method: String, path: String, body: Data?) -> String? { return nil }
 public enum DeltaGramKeepDeleted { public static let defaultsKey = "k"; public static var isEnabled: Bool { true } }
-public enum StarGift { public final class UniqueGift { public let number: Int32 = 0; public let slug: String = "" } }
+public enum StarGift { public struct UniqueGift { public enum Owner: Equatable { case peerId(PeerId); case name(String); case address(String) }
+    public let title: String; public let number: Int32; public let slug: String; public let owner: Owner; public let hostPeerId: PeerId? } }
+public struct WalletNftItem { public let address: String; public let gift: StarGift.UniqueGift? }
+public struct WalletNfts { public let items: [WalletNftItem]; public let nextOffset: String? }
+public enum WalletGetNftsError: Error { case generic }
+public enum DisplayStarGiftError: Error { case generic }
+public let deltaGramWalletGiftsOffset = "wallet"
+public func deltaGramMoveGift(account: Account, slug: String, toWallet: Bool, completion: @escaping (String?) -> Void) {}
 public struct WallpaperSettings { public init() {} }
 public enum TelegramWallpaper: Equatable { case color(UInt32) }
 public struct ValueBoxKey: Hashable { public init() {} }

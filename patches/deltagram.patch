@@ -29806,10 +29806,10 @@ index 00000000..8e58730c
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramMoneyController.swift b/submodules/DeltaGramUI/Sources/DeltaGramMoneyController.swift
 new file mode 100644
-index 00000000..2eba5f72
+index 00000000..4d3bac0f
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramMoneyController.swift
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,395 @@
 +import Foundation
 +import UIKit
 +import SwiftSignalKit
@@ -29843,6 +29843,7 @@ index 00000000..2eba5f72
 +    private var historyError: String?
 +    private var registryObserver: NSObjectProtocol?
 +    private let stickersRow = DeltaGramActionRow(title: "Наклейки і фон", subtitle: "Наклейте свої NFT-подарунки на картку")
++    private let giftsRow = DeltaGramActionRow(title: "NFT у гаманці", subtitle: "Власник: ваша TON-адреса або домен .ton")
 +    private let look: DeltaGramCardLook
 +    private let lookDisposable = MetaDisposable()
 +
@@ -29901,6 +29902,8 @@ index 00000000..2eba5f72
 +
 +        self.stickersRow.addTarget(self, action: #selector(self.stickersPressed), for: .touchUpInside)
 +        self.contentView.addSubview(self.stickersRow)
++        self.giftsRow.addTarget(self, action: #selector(self.giftsPressed), for: .touchUpInside)
++        self.contentView.addSubview(self.giftsRow)
 +        self.pager.gramCard.look = self.look
 +        self.look.updated = { [weak self] in
 +            guard let self, let view = self.pager.gramCard.walletCardView else {
@@ -29950,6 +29953,8 @@ index 00000000..2eba5f72
 +        self.actionButton.frame = CGRect(x: 20.0, y: y, width: width - 40.0, height: 50.0)
 +        y += 50.0 + 16.0
 +        if !self.stickersRow.isHidden {
++            self.giftsRow.frame = CGRect(x: 20.0, y: y, width: width - 40.0, height: 60.0)
++            y += 60.0 + 10.0
 +            self.stickersRow.frame = CGRect(x: 20.0, y: y, width: width - 40.0, height: 60.0)
 +            y += 60.0 + 16.0
 +        }
@@ -29992,8 +29997,13 @@ index 00000000..2eba5f72
 +    private func updateActive() {
 +        let isGram = self.pager.page == 0
 +        self.stickersRow.isHidden = !isGram
++        self.giftsRow.isHidden = !isGram
 +        self.actionButton.setTitle(isGram ? "Надіслати GRAM" : "Надіслати Stars", color: isGram ? DeltaGramSendController.gramColor : DeltaGramSendController.starsColor, textColor: isGram ? .white : DeltaGramSendController.starsTextColor)
 +        self.renderHistory()
++    }
++
++    @objc private func giftsPressed() {
++        DeltaGramWalletGiftsController.present(context: self.context, from: self)
 +    }
 +
 +    @objc private func stickersPressed() {
@@ -33755,6 +33765,346 @@ index 00000000..095ceb88
 +        }
 +    }
 +}
+diff --git a/submodules/DeltaGramUI/Sources/DeltaGramWalletGiftsController.swift b/submodules/DeltaGramUI/Sources/DeltaGramWalletGiftsController.swift
+new file mode 100644
+index 00000000..629cd15a
+--- /dev/null
++++ b/submodules/DeltaGramUI/Sources/DeltaGramWalletGiftsController.swift
+@@ -0,0 +1,334 @@
++import Foundation
++import UIKit
++import SwiftSignalKit
++import TelegramCore
++import AccountContext
++import WalletContext
++import WalletGiftStickerMediaComponent
++
++/// The NFT gifts kept in the DeltaGram wallet, and the chooser that adds more (Android's `DeltamentNftsActivity`).
++/// A gift in the wallet can stay on the profile; its owner is then the wallet's TON address or .ton domain.
++final class DeltaGramWalletGiftsController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
++    private let context: AccountContext
++    private let choosing: Bool
++    private let hintLabel = UILabel()
++    private let addButton = DeltaGramButton(title: "Додати NFT", color: DeltaGramSendController.gramColor)
++    private let collectionLayout: UICollectionViewFlowLayout
++    private let collectionView: UICollectionView
++
++    private var gifts: [WalletNftItem] = []
++    private var nextOffset: String?
++    private var isLoading = false
++    private var isLoaded = false
++    private var loadFailed = false
++    private var isMoving = false
++    private let thumbnails = NSCache<NSString, WalletGiftStickerMedia>()
++    private let giftsDisposable = MetaDisposable()
++    private let displayDisposable = MetaDisposable()
++
++    init(context: AccountContext, choosing: Bool = false) {
++        self.context = context
++        self.choosing = choosing
++        let layout = UICollectionViewFlowLayout()
++        self.collectionLayout = layout
++        self.collectionView = UICollectionView(frame: CGRect(), collectionViewLayout: layout)
++        super.init(nibName: nil, bundle: nil)
++        self.title = choosing ? "Додати NFT" : "NFT у гаманці"
++        self.thumbnails.countLimit = 60
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    deinit {
++        self.giftsDisposable.dispose()
++        self.displayDisposable.dispose()
++    }
++
++    static func present(context: AccountContext, from controller: UIViewController) {
++        let navigation = UINavigationController(rootViewController: DeltaGramWalletGiftsController(context: context))
++        navigation.modalPresentationStyle = .pageSheet
++        controller.present(navigation, animated: true, completion: nil)
++    }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        self.view.backgroundColor = .systemGroupedBackground
++        if !self.choosing {
++            self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(self.donePressed))
++        }
++
++        self.hintLabel.font = UIFont.systemFont(ofSize: 13.0)
++        self.hintLabel.textColor = .secondaryLabel
++        self.hintLabel.textAlignment = .center
++        self.hintLabel.numberOfLines = 0
++        self.view.addSubview(self.hintLabel)
++
++        self.collectionLayout.minimumInteritemSpacing = 8.0
++        self.collectionLayout.minimumLineSpacing = 8.0
++        self.collectionLayout.sectionInset = UIEdgeInsets(top: 4.0, left: 20.0, bottom: 24.0, right: 20.0)
++        self.collectionView.backgroundColor = .clear
++        self.collectionView.alwaysBounceVertical = true
++        self.collectionView.register(DeltaGramCardGiftCell.self, forCellWithReuseIdentifier: "gift")
++        self.collectionView.dataSource = self
++        self.collectionView.delegate = self
++        self.view.addSubview(self.collectionView)
++
++        if !self.choosing {
++            self.addButton.addTarget(self, action: #selector(self.addPressed), for: .touchUpInside)
++            self.view.addSubview(self.addButton)
++        }
++        self.updateHint()
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        self.reload()
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        let size = self.view.bounds.size
++        let insets = self.view.safeAreaInsets
++        var y = insets.top + 10.0
++        let hintWidth = max(1.0, size.width - 56.0)
++        let hintHeight = ceil(self.hintLabel.sizeThatFits(CGSize(width: hintWidth, height: 200.0)).height)
++        self.hintLabel.frame = CGRect(x: 28.0, y: y, width: hintWidth, height: hintHeight)
++        y += hintHeight + 10.0
++        var bottom = size.height
++        if !self.choosing {
++            bottom = size.height - max(insets.bottom, 16.0) - 50.0
++            self.addButton.frame = CGRect(x: 20.0, y: bottom, width: size.width - 40.0, height: 50.0)
++            bottom -= 10.0
++        }
++        self.collectionView.frame = CGRect(x: 0.0, y: y, width: size.width, height: max(0.0, bottom - y))
++        let side = max(1.0, floor((size.width - 40.0 - 16.0) / 3.0))
++        let itemSize = CGSize(width: side, height: side)
++        if self.collectionLayout.itemSize != itemSize {
++            self.collectionLayout.itemSize = itemSize
++        }
++    }
++
++    @objc private func donePressed() {
++        self.dismiss(animated: true, completion: nil)
++    }
++
++    @objc private func addPressed() {
++        self.navigationController?.pushViewController(DeltaGramWalletGiftsController(context: self.context, choosing: true), animated: true)
++    }
++
++    // MARK: - Loading
++
++    private func reload() {
++        self.load(offset: self.choosing ? "" : deltaGramWalletGiftsOffset, first: true)
++    }
++
++    private func load(offset: String, first: Bool) {
++        self.isLoading = true
++        self.loadFailed = false
++        self.giftsDisposable.set((self.context.engine.wallet.getNfts(offset: offset)
++        |> deliverOnMainQueue).start(next: { [weak self] page in
++            guard let self else {
++                return
++            }
++            if first {
++                self.gifts = []
++            }
++            let known = Set(self.gifts.map { $0.address })
++            for item in page.items where !known.contains(item.address) {
++                guard let gift = item.gift else {
++                    continue
++                }
++                var isInWallet = false
++                if case .address = gift.owner {
++                    isInWallet = true
++                }
++                if isInWallet != self.choosing {
++                    self.gifts.append(item)
++                }
++            }
++            self.isLoading = false
++            self.isLoaded = true
++            self.nextOffset = nil
++            if let next = page.nextOffset, !next.isEmpty, next != offset {
++                self.nextOffset = next
++            }
++            self.collectionView.reloadData()
++            self.updateHint()
++            // A page can hold nothing for this list: go on until the screen is full.
++            if self.gifts.count < 18 {
++                DispatchQueue.main.async { [weak self] in
++                    self?.loadMore()
++                }
++            }
++        }, error: { [weak self] _ in
++            guard let self else {
++                return
++            }
++            self.isLoading = false
++            self.loadFailed = true
++            self.updateHint()
++        }))
++        self.updateHint()
++    }
++
++    private func loadMore() {
++        guard !self.isLoading, let next = self.nextOffset else {
++            return
++        }
++        self.load(offset: next, first: false)
++    }
++
++    private func updateHint() {
++        let isEmpty = self.gifts.isEmpty
++        let text: String
++        if self.loadFailed {
++            text = "Не вдалося завантажити подарунки. Перевірте з'єднання й відкрийте екран ще раз."
++        } else if isEmpty && (!self.isLoaded || self.nextOffset != nil) {
++            text = "Завантаження…"
++        } else if self.choosing {
++            text = isEmpty ? "Вільних NFT-подарунків немає. Покращіть подарунок до NFT або купіть його, і він з'явиться тут." : "Виберіть подарунок. Він залишиться в профілі, а власником буде ваша TON-адреса або домен .ton."
++        } else {
++            text = isEmpty ? "Тут поки порожньо. Додайте NFT-подарунок: у профілі його власником стане адреса вашого гаманця." : "Власник цих подарунків: ваша TON-адреса або домен .ton. Торкніться подарунка, щоб сховати його або повернути в профіль."
++        }
++        if self.hintLabel.text != text {
++            self.hintLabel.text = text
++            self.view.setNeedsLayout()
++        }
++    }
++
++    // MARK: - Moving
++
++    private func isHere(_ gift: StarGift.UniqueGift) -> Bool {
++        return gift.hostPeerId == self.context.account.peerId
++    }
++
++    private func name(_ gift: StarGift.UniqueGift) -> String {
++        return "\(gift.title) #\(gift.number)"
++    }
++
++    private func choose(_ gift: StarGift.UniqueGift) {
++        let alert = UIAlertController(title: "Додати в гаманець", message: "\(self.name(gift)) залишиться в профілі, а власником буде показано вашу TON-адресу або домен .ton. Повернути його можна будь-коли.", preferredStyle: .alert)
++        alert.addAction(UIAlertAction(title: "Скасувати", style: .cancel, handler: nil))
++        alert.addAction(UIAlertAction(title: "Додати", style: .default, handler: { [weak self] _ in
++            self?.move(gift, toWallet: true)
++        }))
++        self.present(alert, animated: true, completion: nil)
++    }
++
++    private func showActions(_ gift: StarGift.UniqueGift, from view: UIView) {
++        var owner = ""
++        if case let .address(address) = gift.owner {
++            owner = "Власник: \(address)"
++        }
++        if gift.hostPeerId != nil && !self.isHere(gift) {
++            DeltaGramPresentation.alert(title: self.name(gift), message: owner + "\n\nПодарунок зараз в оренді й показується в профілі орендаря. Після закінчення терміну він повернеться сам.", from: self)
++            return
++        }
++        let sheet = UIAlertController(title: self.name(gift), message: owner, preferredStyle: .actionSheet)
++        let isShown = self.isHere(gift)
++        sheet.addAction(UIAlertAction(title: isShown ? "Сховати з профілю" : "Показати в профілі", style: .default, handler: { [weak self] _ in
++            self?.display(gift, shown: !isShown)
++        }))
++        sheet.addAction(UIAlertAction(title: "Повернути з гаманця", style: .default, handler: { [weak self] _ in
++            self?.move(gift, toWallet: false)
++        }))
++        sheet.addAction(UIAlertAction(title: "Скасувати", style: .cancel, handler: nil))
++        sheet.popoverPresentationController?.sourceView = view
++        sheet.popoverPresentationController?.sourceRect = view.bounds
++        self.present(sheet, animated: true, completion: nil)
++    }
++
++    private func move(_ gift: StarGift.UniqueGift, toWallet: Bool) {
++        guard !self.isMoving else {
++            return
++        }
++        self.isMoving = true
++        deltaGramMoveGift(account: self.context.account, slug: gift.slug, toWallet: toWallet, completion: { [weak self] error in
++            guard let self else {
++                return
++            }
++            self.isMoving = false
++            if let error {
++                DeltaGramPresentation.alert(title: nil, message: DeltaGramWalletGiftsController.errorText(error), from: self)
++                return
++            }
++            if self.choosing {
++                self.navigationController?.popViewController(animated: true)
++            } else {
++                self.reload()
++            }
++        })
++    }
++
++    private func display(_ gift: StarGift.UniqueGift, shown: Bool) {
++        self.displayDisposable.set((self.context.engine.payments.displayStarGift(peerId: shown ? self.context.account.peerId : nil, slug: gift.slug)
++        |> deliverOnMainQueue).start(error: { [weak self] _ in
++            guard let self else {
++                return
++            }
++            DeltaGramPresentation.alert(title: nil, message: DeltaGramWalletGiftsController.errorText(""), from: self)
++        }, completed: { [weak self] in
++            self?.reload()
++        }))
++    }
++
++    private static func errorText(_ code: String) -> String {
++        switch code {
++        case "NFT_BUSY":
++            return "Подарунок зараз в оренді або на маркеті оренди."
++        case "NFT_FOR_SALE":
++            return "Спершу зніміть подарунок з продажу й відхиліть пропозиції."
++        case "STARGIFT_WITHDRAWAL_UNAVAILABLE":
++            return "Цей подарунок зараз не можна перенести."
++        case "NFT_NOT_IN_WALLET", "NFT_INVALID", "STARGIFT_INVALID":
++            return "Подарунок уже перенесено."
++        default:
++            return "Не вийшло, спробуйте ще раз."
++        }
++    }
++
++    // MARK: - Gifts
++
++    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
++        return self.gifts.count
++    }
++
++    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
++        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "gift", for: indexPath)
++        if let cell = cell as? DeltaGramCardGiftCell, indexPath.item < self.gifts.count {
++            let item = self.gifts[indexPath.item]
++            let key = item.address as NSString
++            let media: WalletGiftStickerMedia
++            if let current = self.thumbnails.object(forKey: key) {
++                media = current
++            } else {
++                media = WalletGiftStickerMedia(context: self.context, gift: WalletContext.Collectible(nft: item), modelFile: nil)
++                self.thumbnails.setObject(media, forKey: key)
++            }
++            cell.set(media: media, isOnCard: false)
++        }
++        return cell
++    }
++
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        if indexPath.item >= self.gifts.count - 6 {
++            DispatchQueue.main.async { [weak self] in
++                self?.loadMore()
++            }
++        }
++    }
++
++    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
++        collectionView.deselectItem(at: indexPath, animated: true)
++        guard indexPath.item < self.gifts.count, let gift = self.gifts[indexPath.item].gift else {
++            return
++        }
++        if self.choosing {
++            self.choose(gift)
++        } else {
++            self.showActions(gift, from: collectionView.cellForItem(at: indexPath) ?? collectionView)
++        }
++    }
++}
 diff --git a/submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m b/submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m
 index 7684c21b..ceb69b83 100644
 --- a/submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m
@@ -34199,6 +34549,46 @@ index 00000000..5b8a116f
 +    let _ = (signal
 +    |> deliverOnMainQueue).start(next: { updates in
 +        account.stateManager.addUpdates(updates)
++        completion(nil)
++    }, error: { error in
++        let description: String? = error.errorDescription
++        completion(description ?? "ERROR")
++    })
++}
+diff --git a/submodules/TelegramCore/Sources/DeltaGram/DeltaGramWalletGifts.swift b/submodules/TelegramCore/Sources/DeltaGram/DeltaGramWalletGifts.swift
+new file mode 100644
+index 00000000..1b92b9c4
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/DeltaGram/DeltaGramWalletGifts.swift
+@@ -0,0 +1,34 @@
++import Foundation
++import SwiftSignalKit
++import MtProtoKit
++internal import TelegramApi
++
++/// DeltaGram: the NFT gifts kept in the DeltaGram wallet. The server lists only them for offsets with this prefix.
++public let deltaGramWalletGiftsOffset = "wallet"
++
++/// Moves an NFT gift into the account's DeltaGram wallet, where its owner is the wallet's TON address or .ton domain
++/// and the gift stays on the profile, or back. DeltaGram moves the gift itself: no cloud password is asked for.
++/// `completion` runs on the main queue with nil on success, else the server's error type.
++public func deltaGramMoveGift(account: Account, slug: String, toWallet: Bool, completion: @escaping (String?) -> Void) {
++    let gift: Api.InputSavedStarGift = .inputSavedStarGiftSlug(.init(slug: slug))
++    let signal: Signal<Void, MTRpcError>
++    if toWallet {
++        signal = account.network.request(Api.functions.payments.withdrawStarGift(flags: 1 << 0, stargift: gift, tmpPassword: Buffer(data: Data())), automaticFloodWait: false)
++        |> map { _ -> Void in
++            return Void()
++        }
++    } else {
++        signal = account.network.request(Api.functions.payments.transferStarGift(stargift: gift, toId: .inputPeerSelf), automaticFloodWait: false)
++        |> map { updates -> Void in
++            account.stateManager.addUpdates(updates)
++            return Void()
++        }
++    }
++    let _ = (signal
++    |> deliverOnMainQueue).start(next: { _ in
 +        completion(nil)
 +    }, error: { error in
 +        let description: String? = error.errorDescription
@@ -35127,7 +35517,7 @@ index 371f5505..be7eb2f2 100644
      guard let price = acceptedPrice ?? uniqueGift.resellAmounts?.first(where: { $0.currency == .ton })?.amount.value else {
          if let controller = getController() {
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
-index a6a0e889..cbe38658 100644
+index a6a0e889..48db681d 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
 +++ b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
 @@ -1016,11 +1016,25 @@ private final class GiftViewSheetContent: CombinedComponent {
@@ -35290,6 +35680,24 @@ index a6a0e889..cbe38658 100644
                                                  }
                                              })
                                          }
+@@ -5380,7 +5407,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                         }
+                     }
+                     
+-                    if isMyHostedUniqueGift, let address = uniqueGift.giftAddress {
++                    if isMyHostedUniqueGift, let address = uniqueGift.giftAddress, hasExplorerPage(giftAddress: address) {
+                         let textFont = Font.regular(13.0)
+                         let textColor = theme.list.itemSecondaryTextColor
+                         let linkColor = theme.actionSheet.controlAccentColor
+@@ -5949,7 +5976,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                     if !displayed {
+                         descriptionText = "#   \(descriptionText)"
+                     }
+-                } else if let uniqueGift, let address = uniqueGift.giftAddress, case .address = uniqueGift.owner, !isMyHostedUniqueGift {
++                } else if let uniqueGift, let address = uniqueGift.giftAddress, hasExplorerPage(giftAddress: address), case .address = uniqueGift.owner, !isMyHostedUniqueGift {
+                     addressToOpen = address
+                     descriptionText = strings.Gift_View_TonGiftAddressInfo
+                 } else {
 @@ -6175,7 +6202,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                          state.dismiss(animated: true)
                                      } else {
@@ -35299,6 +35707,19 @@ index a6a0e889..cbe38658 100644
                                          }
                                      }
                                  }
+@@ -8239,6 +8266,12 @@ public func isUniqueGiftOwnedByMyWallet(context: AccountContext, gift: StarGift.
+     return gift.flags.contains(.isOnchainSale) && gift.hostPeerId == context.account.peerId
+ }
+ 
++/// The address of a DeltaGram gift is made by DeltaGram ("deltagram.nft.gift" inside): the public TON explorer has no
++/// page for it.
++private func hasExplorerPage(giftAddress: String) -> Bool {
++    return !giftAddress.hasPrefix("EQBkZWx0YWdyYW0u")
++}
++
+ /// The seller's name for "X is selling this gift": the owner's, when the owner is a known peer or the server gave a
+ /// name; empty for a gift owned by an address, which has none.
+ private func uniqueGiftSellerName(_ gift: StarGift.UniqueGift, peerMap: [EnginePeer.Id: EnginePeer]) -> String {
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewStarsResaleTonPayment.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewStarsResaleTonPayment.swift
 index 5178c0f0..b15db700 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewStarsResaleTonPayment.swift
@@ -35381,7 +35802,7 @@ index 3310326a..90621531 100644
      ],
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift
 new file mode 100644
-index 00000000..12f5714b
+index 00000000..58670fcc
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/DeltaGramGiftBatch.swift
 @@ -0,0 +1,583 @@
@@ -35532,7 +35953,7 @@ index 00000000..12f5714b
 +    private func finish(title: String, done: Int, total: Int, stopped: Bool) {
 +        if done == total {
 +            self.toast("\(title): \(DeltaGramGiftBatch.countText(done))")
-+        } else if total == 1 {
++        } else if done == 0 {
 +            self.toast("Не удалось: сервер не разрешил это действие.")
 +        } else {
 +            self.toast("\(title): \(done) из \(total). " + (stopped ? "Остановлено, остальные подарки не тронуты." : "Остальные сервер не разрешил."))
