@@ -19,7 +19,7 @@ jobs:
         run: |
           set -e
           mkdir -p src out && cd src && git init -q
-          git apply --whitespace=nowarn --include='submodules/DeltaGramUI/Sources/*' --include='submodules/TelegramCore/Sources/DeltaGram/*' ../patches/deltagram.patch
+          git apply --whitespace=nowarn --include='submodules/DeltaGramUI/Sources/*' --include='submodules/TelegramCore/Sources/DeltaGram/*' --include='submodules/WalletContext/Sources/DeltaGram*' ../patches/deltagram.patch
           git remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
           git fetch -q --depth 1 --filter=blob:none origin "$(tr -d '[:space:]' < ../UPSTREAM_COMMIT)"
           git checkout -q FETCH_HEAD -- submodules/SSignalKit/SwiftSignalKit
@@ -31,7 +31,7 @@ jobs:
           module TelegramAudio typecheck/TelegramAudio.swift
           module TelegramUIPreferences typecheck/TelegramUIPreferences.swift
           module AccountContext typecheck/AccountContext.swift
-          module WalletContext typecheck/WalletContext.swift
+          module WalletContext typecheck/WalletContext.swift src/submodules/WalletContext/Sources/DeltaGramAddress.swift
           module WalletGiftStickerMediaComponent typecheck/WalletGiftStickerMediaComponent.swift
           module Display typecheck/Display.swift
           module AppBundle typecheck/AppBundle.swift
@@ -39,13 +39,13 @@ jobs:
           swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -module-name DeltaGramUI -parse-as-library -typecheck -I out typecheck/Shims.swift \
             $S/DeltaGramAPI.swift $S/DeltaGramRegistry.swift $S/DeltaGramBannerPicker.swift $S/DeltaGramFramePickerController.swift $S/DeltaGramFrameView.swift $S/DeltaGramCrashGuard.swift \
             $S/DeltaGramSettingsController.swift $S/DeltaGramStyle.swift $S/DeltaGramCardSettingsController.swift $S/DeltaGramDomains.swift $S/DeltaGramRollController.swift $S/DeltaGramSoundCloud.swift $S/DeltaGramMusicController.swift $S/DeltaGramWalletGiftsController.swift
-          swiftc -frontend -parse $S/DeltaGramMoneyController.swift src/submodules/TelegramCore/Sources/DeltaGram/DeltaGramWalletGifts.swift
+          swiftc -frontend -parse $S/DeltaGramMoneyController.swift src/submodules/TelegramCore/Sources/DeltaGram/DeltaGramWalletGifts.swift src/submodules/TelegramCore/Sources/DeltaGram/DeltaGramTransfer.swift
       # The gift screens need most of Telegram to typecheck: their syntax, and in full the parts that stand alone.
       - name: Gift screens
         run: |
           set -e
           cd src
-          FILES="$(grep -E '^diff --git a/submodules/TelegramUI/Components/(PeerInfo/(PeerInfoVisualMediaPaneNode|ProfileModel|ProfileScreen)|Gifts/GiftViewScreen)/.*swift ' ../patches/deltagram.patch | sed 's#.* b/##' | sort -u)"
+          FILES="$(grep -E '^diff --git a/submodules/TelegramUI/(Components/(PeerInfo/(PeerInfoVisualMediaPaneNode|ProfileModel|ProfileScreen)|Gifts/GiftViewScreen)/.*|Sources/SharedAccountContext)[.]swift ' ../patches/deltagram.patch | sed 's#.* b/##' | sort -u)"
           INCLUDE=()
           for f in $FILES submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift submodules/TelegramCore/Sources/TelegramEngine/Payments/TelegramEnginePayments.swift; do
             git checkout -q FETCH_HEAD -- "$f" 2>/dev/null || true

@@ -27630,14 +27630,15 @@ index 00000000..dea57050
 +}
 diff --git a/submodules/DeltaGramUI/Sources/DeltaGramDomains.swift b/submodules/DeltaGramUI/Sources/DeltaGramDomains.swift
 new file mode 100644
-index 00000000..4a2127a8
+index 00000000..5f5aca1d
 --- /dev/null
 +++ b/submodules/DeltaGramUI/Sources/DeltaGramDomains.swift
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,523 @@
 +import Foundation
 +import UIKit
 +import TelegramCore
 +import AccountContext
++import WalletContext
 +
 +/// .ton names of DeltaGram accounts (Android's `DeltagramDomains`): `/api/domains/*`.
 +struct DeltaGramDomain {
@@ -27647,6 +27648,7 @@ index 00000000..4a2127a8
 +    var ownerUsername: String
 +    var isListed: Bool
 +    var ask: Int64
++    var isPrimary: Bool
 +
 +    init?(json: [String: Any]?) {
 +        guard let json, let name = json["name"] as? String, !name.isEmpty else {
@@ -27658,6 +27660,7 @@ index 00000000..4a2127a8
 +        self.ownerUsername = json["owner_username"] as? String ?? ""
 +        self.isListed = json["listed"] as? Bool ?? false
 +        self.ask = DeltaGramCard.int64(json["ask_nanoton"]) ?? 0
++        self.isPrimary = json["primary"] as? Bool ?? false
 +    }
 +
 +    var seller: String {
@@ -27710,6 +27713,10 @@ index 00000000..4a2127a8
 +            return "Этот домен уже ваш"
 +        } else if error.contains("not for sale") {
 +            return "Домен больше не продаётся"
++        } else if error.contains("not found") {
++            return "Такого человека нет в DeltaGram"
++        } else if error.contains("wrong recipient") {
++            return "Этому получателю передать нельзя"
 +        } else if error.contains("forbidden") {
 +            return "Нет доступа"
 +        } else if error.contains("invalid domain") {
@@ -27994,7 +28001,7 @@ index 00000000..4a2127a8
 +        var mineRows: [DeltaGramListRow] = []
 +        if let mine = self.mine {
 +            for domain in mine {
-+                let subtitle = domain.isListed ? "На продаже · \(DeltaGramDomains.formatTON(domain.ask)) TON" : "Ваш домен"
++                let subtitle = domain.isListed ? "На продаже · \(DeltaGramDomains.formatTON(domain.ask)) TON" : (domain.isPrimary ? "Основной домен" : "Ваш домен")
 +                mineRows.append(DeltaGramListRow(title: domain.name + ".ton", subtitle: subtitle, icon: "globe", kind: .action({ [weak self] in
 +                    self?.manage(domain)
 +                })))
@@ -28048,22 +28055,37 @@ index 00000000..4a2127a8
 +    }
 +
 +    private func manage(_ domain: DeltaGramDomain) {
-+        var options: [String] = [domain.isListed ? "Снять с продажи" : "Продать"]
++        let name = domain.name + ".ton"
++        var items: [(String, () -> Void)] = [
++            (domain.isPrimary ? "Убрать из основных" : "Сделать основным", { [weak self] in
++                self?.post("/api/domains/primary", ["name": domain.name, "on": !domain.isPrimary], success: domain.isPrimary ? "\(name) больше не основной" : "Теперь \(name) — ваш адрес")
++            }),
++            ("Передать", { [weak self] in
++                self?.transfer(domain)
++            }),
++            (domain.isListed ? "Изменить цену" : "Продать", { [weak self] in
++                self?.askPrice(domain)
++            })
++        ]
 +        if domain.isListed {
-+            options.append("Изменить цену")
++            items.append(("Снять с продажи", { [weak self] in
++                self?.post("/api/domains/unlist", ["name": domain.name], success: "\(name) снят с продажи")
++            }))
 +        }
-+        options.append("Скопировать имя")
-+        self.choose(title: domain.name + ".ton", options: options, completion: { [weak self] index in
-+            guard let self else {
-+                return
-+            }
-+            if index == options.count - 1 {
-+                UIPasteboard.general.string = domain.name + ".ton"
-+            } else if index == 0 && domain.isListed {
-+                self.post("/api/domains/unlist", ["name": domain.name], success: "\(domain.name).ton снят с продажи")
-+            } else {
-+                self.askPrice(domain)
-+            }
++        items.append(("Скопировать имя", {
++            UIPasteboard.general.string = name
++        }))
++        self.choose(title: name, options: items.map({ $0.0 }), completion: { index in
++            items[index].1()
++        })
++    }
++
++    private func transfer(_ domain: DeltaGramDomain) {
++        let name = domain.name + ".ton"
++        deltaGramAskWalletAddress(account: self.context.account, title: "Передать \(name)", message: "Домен навсегда перейдёт к этому человеку.", action: "Передать", usernames: true, present: { [weak self] c in
++            self?.present(c, animated: true, completion: nil)
++        }, commit: { [weak self] to, owner in
++            self?.post("/api/domains/transfer", ["name": domain.name, "to": to, "user_id": NSNumber(value: owner.userId)], success: "\(name) передан: \(owner.title)")
 +        })
 +    }
 +
@@ -34515,10 +34537,10 @@ index 00000000..bfcc07c7
 +}
 diff --git a/submodules/TelegramCore/Sources/DeltaGram/DeltaGramTransfer.swift b/submodules/TelegramCore/Sources/DeltaGram/DeltaGramTransfer.swift
 new file mode 100644
-index 00000000..5b8a116f
+index 00000000..689d0ce5
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/DeltaGram/DeltaGramTransfer.swift
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,51 @@
 +import Foundation
 +import SwiftSignalKit
 +internal import TelegramApi
@@ -34534,6 +34556,21 @@ index 00000000..5b8a116f
 +        "amount": NSNumber(value: amount),
 +        "comment": comment
 +    ]
++    sendTransfer(account: account, payload: payload, completion: completion)
++}
++
++/// Sends an own NFT gift to the wallet with this address, a .ton domain or a DG label. `userId` is whose wallet the
++/// user has agreed to: the server refuses when the address has moved to somebody else since.
++public func deltaGramSendGift(account: Account, slug: String, toAddress: String, userId: Int64, completion: @escaping (String?) -> Void) {
++    sendTransfer(account: account, payload: [
++        "to": toAddress,
++        "kind": "nft",
++        "slug": slug,
++        "user_id": NSNumber(value: userId)
++    ], completion: completion)
++}
++
++private func sendTransfer(account: Account, payload: [String: Any], completion: @escaping (String?) -> Void) {
 +    guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
 +        completion("DATA_INVALID")
 +        return
@@ -35517,7 +35554,7 @@ index 371f5505..be7eb2f2 100644
      guard let price = acceptedPrice ?? uniqueGift.resellAmounts?.first(where: { $0.currency == .ton })?.amount.value else {
          if let controller = getController() {
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
-index a6a0e889..48db681d 100644
+index a6a0e889..b37a6cf5 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
 +++ b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
 @@ -1016,11 +1016,25 @@ private final class GiftViewSheetContent: CombinedComponent {
@@ -35592,7 +35629,44 @@ index a6a0e889..48db681d 100644
                      kind: .gift,
                      giftSlug: gift.slug
                  )
-@@ -2046,7 +2064,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -1928,7 +1946,36 @@ private final class GiftViewSheetContent: CombinedComponent {
+             })
+         }
+         
++        /// DeltaGram moves a gift of its own wallet itself: nothing is signed and no network fee is taken.
++        private func transferDeltaGramWalletGift(_ gift: StarGift.UniqueGift) {
++            guard let controller = self.getController() as? GiftViewScreen else {
++                return
++            }
++            controller.dismissAllTooltips()
++            
++            let context = self.context
++            let _ = (context.account.stateManager.contactBirthdays
++            |> take(1)
++            |> deliverOnMainQueue).start(next: { [weak controller] birthdays in
++                guard let controller else {
++                    return
++                }
++                let transferController = context.sharedContext.makePremiumGiftController(context: context, source: .starGiftDeposit(birthdays, gift), completion: { peerIds in
++                    guard let peerId = peerIds.first else {
++                        return .complete()
++                    }
++                    return context.engine.payments.transferStarGift(prepaid: true, reference: .slug(slug: gift.slug), peerId: peerId)
++                    |> deliverOnMainQueue
++                })
++                controller.push(transferController)
++            })
++        }
++        
+         func transferGift() {
++            if let arguments = self.subject.arguments, case let .unique(gift) = arguments.gift, isDeltaGramWalletGift(context: self.context, gift: gift, reference: arguments.reference) {
++                self.transferDeltaGramWalletGift(gift)
++                return
++            }
+             // A listed lot is unlisted first: a fixed sale holds the NFT in its contract, and `isMyWalletGift` counts
+             // such a lot as the wallet's own, so this is checked before the wallet's transfer.
+             if let arguments = self.subject.arguments, case let .unique(gift) = arguments.gift, self.isMyListedOnchainSale(gift) {
+@@ -2046,7 +2093,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                  return
              }
              
@@ -35601,7 +35675,7 @@ index a6a0e889..48db681d 100644
              let reference = arguments.reference ?? .slug(slug: gift.slug)
              
              if let resellStars = gift.resellAmounts?.first, resellStars.amount.value > 0, !update {
-@@ -2258,7 +2276,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2258,7 +2305,7 @@ private final class GiftViewSheetContent: CombinedComponent {
              }
              let context = self.context
              let presentationData = context.sharedContext.currentPresentationData.with { $0 }
@@ -35610,7 +35684,7 @@ index a6a0e889..48db681d 100644
              
              self.inProgress = true
              self.updated()
-@@ -2309,7 +2327,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2309,7 +2356,7 @@ private final class GiftViewSheetContent: CombinedComponent {
              
              let context = self.context
              let presentationData = context.sharedContext.currentPresentationData.with { $0 }
@@ -35619,7 +35693,16 @@ index a6a0e889..48db681d 100644
              let isListed = gift.resellAmounts?.contains(where: { $0.amount.value > 0 }) == true
              
              let presentToast: (String, String) -> Void = { [weak controller] iconName, text in
-@@ -2669,6 +2687,15 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2632,7 +2679,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                     })))
+                 }
+                 
+-                if arguments.transferStars != nil || self.isMyWalletGift(gift) {
++                if arguments.transferStars != nil || self.isMyWalletGift(gift) || isDeltaGramWalletGift(context: self.context, gift: gift, reference: arguments.reference) {
+                     if case let .channel(channel) = peer, !channel.flags.contains(.isCreator) {
+                         
+                     } else {
+@@ -2669,6 +2716,15 @@ private final class GiftViewSheetContent: CombinedComponent {
                      })))
                  }
                  
@@ -35635,7 +35718,7 @@ index a6a0e889..48db681d 100644
                  let contextController = makeContextController(presentationData: presentationData, source: .reference(GiftViewContextReferenceContentSource(controller: controller, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
                  controller.presentInGlobalOverlay(contextController)
              })
-@@ -2822,7 +2849,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -2822,7 +2878,7 @@ private final class GiftViewSheetContent: CombinedComponent {
              
              let context = self.context
              let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
@@ -35644,7 +35727,7 @@ index a6a0e889..48db681d 100644
              
              if let resellTooEarlyTimestamp = self.resellTooEarlyTimestamp {
                  let dateString = stringForFullDate(timestamp: resellTooEarlyTimestamp, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat)
-@@ -3911,7 +3938,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -3911,7 +3967,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                      if case .wearPreview = component.subject {
                          giftTitle = uniqueGift.title
                      } else {
@@ -35653,7 +35736,7 @@ index a6a0e889..48db681d 100644
                      }
                  } else if let genericGift {
                      if let number = component.subject.arguments?.giftNumber {
-@@ -4419,7 +4446,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -4419,7 +4475,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                  var descriptionText: String
                  var hasDescriptionButton = false
                  if let uniqueGift {
@@ -35662,7 +35745,33 @@ index a6a0e889..48db681d 100644
                      descriptionText = "\(strings.Gift_Unique_Collectible)"
                      for attribute in uniqueGift.attributes {
                          if case let .model(name, _, _, _) = attribute {
-@@ -5306,7 +5333,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -5240,6 +5296,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                 
+                 if let uniqueGift {
+                     if displaysHeaderButtons {
++                        let isDeltaGramWallet = isDeltaGramWalletGift(context: component.context, gift: uniqueGift, reference: subject.arguments?.reference)
+                         var canTransfer = true
+                         var canResell = true
+                         
+@@ -5248,7 +5305,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                                 canTransfer = false
+                             }
+                             canResell = false
+-                        } else if subject.arguments?.transferStars == nil && !isMyWalletGift {
++                        } else if subject.arguments?.transferStars == nil && !isMyWalletGift && !isDeltaGramWallet {
+                             canTransfer = false
+                         }
+                         
+@@ -5276,7 +5333,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                                     title: strings.Gift_View_Header_Transfer,
+                                     buttonColor: buttonColor,
+                                     iconName: "Premium/Collectible/Transfer",
+-                                    isLocked: (isMyHostedUniqueGift && !isMyWalletGift) || state.isMyListedOnchainSale(uniqueGift),
++                                    isLocked: (isMyHostedUniqueGift && !isMyWalletGift && !isDeltaGramWallet) || state.isMyListedOnchainSale(uniqueGift),
+                                     action: { [weak state] in
+                                         state?.transferGift()
+                                     }
+@@ -5306,7 +5363,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                          if isWearing {
                                              state.commitTakeOff()
                                              
@@ -35671,7 +35780,7 @@ index a6a0e889..48db681d 100644
                                          } else {
                                              if let controller = controller() as? GiftViewScreen {
                                                  controller.dismissAllTooltips()
-@@ -5333,7 +5360,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -5333,7 +5390,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                                      state.requestWearPreview()
                                                  } else {
                                                      state.commitWear(uniqueGift)
@@ -35680,7 +35789,7 @@ index a6a0e889..48db681d 100644
                                                  }
                                              })
                                          }
-@@ -5380,7 +5407,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -5380,7 +5437,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                          }
                      }
                      
@@ -35689,7 +35798,7 @@ index a6a0e889..48db681d 100644
                          let textFont = Font.regular(13.0)
                          let textColor = theme.list.itemSecondaryTextColor
                          let linkColor = theme.actionSheet.controlAccentColor
-@@ -5949,7 +5976,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -5949,7 +6006,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                      if !displayed {
                          descriptionText = "#   \(descriptionText)"
                      }
@@ -35698,7 +35807,7 @@ index a6a0e889..48db681d 100644
                      addressToOpen = address
                      descriptionText = strings.Gift_View_TonGiftAddressInfo
                  } else {
-@@ -6175,7 +6202,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+@@ -6175,7 +6232,7 @@ private final class GiftViewSheetContent: CombinedComponent {
                                          state.dismiss(animated: true)
                                      } else {
                                          Queue.mainQueue().after(0.2) {
@@ -35707,10 +35816,19 @@ index a6a0e889..48db681d 100644
                                          }
                                      }
                                  }
-@@ -8239,6 +8266,12 @@ public func isUniqueGiftOwnedByMyWallet(context: AccountContext, gift: StarGift.
+@@ -8239,6 +8296,21 @@ public func isUniqueGiftOwnedByMyWallet(context: AccountContext, gift: StarGift.
      return gift.flags.contains(.isOnchainSale) && gift.hostPeerId == context.account.peerId
  }
  
++/// DeltaGram: a gift of the user's DeltaGram wallet shown on their own profile. The server names its message only to
++/// the wallet's owner, never to somebody who rents the gift.
++public func isDeltaGramWalletGift(context: AccountContext, gift: StarGift.UniqueGift, reference: StarGiftReference?) -> Bool {
++    guard case .address = gift.owner, gift.hostPeerId == context.account.peerId, case let .message(messageId)? = reference else {
++        return false
++    }
++    return messageId.id != 0
++}
++
 +/// The address of a DeltaGram gift is made by DeltaGram ("deltagram.nft.gift" inside): the public TON explorer has no
 +/// page for it.
 +private func hasExplorerPage(giftAddress: String) -> Bool {
@@ -37459,7 +37577,7 @@ index 08011565..e7785da7 100644
          let size = params.size
          let sideInset = params.sideInset
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c..0449d61d 100644
+index ce92654c..57b60021 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -231,6 +231,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
@@ -37708,7 +37826,33 @@ index ce92654c..0449d61d 100644
              if case let .unique(uniqueGift) = gift.gift, self.peerId == self.context.account.peerId {
                  items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Wear, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/WearIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1422,6 +1580,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1360,7 +1518,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                         }
+                         let context = self.context
+                         
+-                        guard uniqueGift.hostPeerId == nil else {
++                        let isDeltaGramWallet = isDeltaGramWalletGift(context: context, gift: uniqueGift, reference: gift.reference)
++                        guard uniqueGift.hostPeerId == nil || isDeltaGramWallet else {
+                             let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                             if isUniqueGiftOwnedByMyWallet(context: context, gift: uniqueGift) {
+                                 let alertController = textAlertController(
+@@ -1401,6 +1560,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                             if self.peerId.namespace == Namespaces.Peer.CloudChannel {
+                                 showSelf = true
+                             }
++                            if isDeltaGramWallet {
++                                self.parentController?.push(context.sharedContext.makePremiumGiftController(context: context, source: .starGiftDeposit(birthdays, uniqueGift), completion: { peerIds in
++                                    guard let peerId = peerIds.first else {
++                                        return .complete()
++                                    }
++                                    return profileGifts.transferStarGift(prepaid: true, reference: reference, peerId: peerId)
++                                }))
++                                return
++                            }
+                             let transferStars = gift.transferStars ?? 0
+                             let controller = context.sharedContext.makePremiumGiftController(context: context, source: .starGiftTransfer(birthdays, reference, uniqueGift, transferStars, gift.canExportDate, showSelf, savedToProfile: gift.savedToProfile), completion: { peerIds in
+                                 guard let peerId = peerIds.first else {
+@@ -1422,6 +1590,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -37723,7 +37867,7 @@ index ce92654c..0449d61d 100644
          if canManage, case let .collection(id) = self.currentCollection {
              items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_RemoveFromCollection, textColor: .destructive, textLayout: .twoLinesMax, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/Gifts/RemoveFromCollection"), color: theme.contextMenu.destructiveColor) }, action: { [weak self] c, f in
                  f(.default)
-@@ -1440,7 +1606,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1440,7 +1616,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  case let .generic(gift):
                      giftFile = gift.file
                  case let .unique(uniqueGift):
@@ -37732,7 +37876,7 @@ index ce92654c..0449d61d 100644
                      for attribute in uniqueGift.attributes {
                          if case let .model(_, file, _, _) = attribute {
                              giftFile = file
-@@ -1586,6 +1752,22 @@ private func cancelContextGestures(view: UIView) {
+@@ -1586,6 +1762,22 @@ private func cancelContextGestures(view: UIView) {
      }
  }
  
@@ -92798,10 +92942,77 @@ index b98b8902..b9de6ec4 100644
      // here, whoever opens it, so here it is confirmed, unless a prompt that showed the real host was just accepted.
      if let loginPartUrl = externalUrlWithLoginPart(url), !consumeLoginPartConfirmation(loginPartUrl) {
 diff --git a/submodules/TelegramUI/Sources/SharedAccountContext.swift b/submodules/TelegramUI/Sources/SharedAccountContext.swift
-index 6182073c..c4165e00 100644
+index 6182073c..ec72e37d 100644
 --- a/submodules/TelegramUI/Sources/SharedAccountContext.swift
 +++ b/submodules/TelegramUI/Sources/SharedAccountContext.swift
-@@ -4255,7 +4255,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+@@ -3883,6 +3883,17 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+         
+         var allowChannelsInSearch = false
+         var isChannelGift = false
++        // DeltaGram: "Send via Blockchain" asks for an address and sends the gift straight to that wallet.
++        var presentSendToAddressImpl: (() -> Void)?
++        let sendToAddressOption = ContactListAdditionalOption(
++            title: presentationData.strings.Gift_Transfer_SendViaBlockchain,
++            icon: .generic(UIImage(bundleImageName: "Item List/Ton")!),
++            style: .generic,
++            action: {
++                presentSendToAddressImpl?()
++            },
++            clearHighlightAutomatically: true
++        )
+         let contactOptions: Signal<[ContactListAdditionalOption], NoError>
+         if case let .starGiftTransfer(_, reference, _, _, canExportDate, _, _) = source {
+             allowChannelsInSearch = true
+@@ -3911,9 +3922,9 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+                         },
+                         clearHighlightAutomatically: true
+                     )
+-                ])
++                ] + (isChannelGift ? [] : [sendToAddressOption]))
+             } else {
+-                contactOptions = .single([])
++                contactOptions = .single(isChannelGift ? [] : [sendToAddressOption])
+             }
+         } else if case .starGiftDeposit = source {
+             allowChannelsInSearch = true
+@@ -3926,7 +3937,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+                         presentDepositAlertImpl?()
+                     },
+                     clearHighlightAutomatically: true
+-                )
++                ),
++                sendToAddressOption
+             ])
+         } else if currentBirthdays != nil || "".isEmpty {
+             contactOptions = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Birthday(id: context.account.peerId))
+@@ -4058,6 +4070,26 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+             controller.push(birthdayController)
+         }
+         
++        presentSendToAddressImpl = { [weak controller] in
++            let gift: StarGift.UniqueGift
++            if case let .starGiftTransfer(_, _, transferGift, _, _, _, _) = source {
++                gift = transferGift
++            } else if case let .starGiftDeposit(_, depositGift) = source {
++                gift = depositGift
++            } else {
++                return
++            }
++            controller?.view.window?.endEditing(true)
++            deltaGramSendGiftToAddress(account: context.account, slug: gift.slug, name: "\(gift.title) #\(gift.deltaGramNumber)", present: { c in
++                context.sharedContext.mainWindow?.presentNative(c)
++            }, completion: { [weak controller] in
++                guard let controller, let navigationController = controller.navigationController as? NavigationController else {
++                    return
++                }
++                navigationController.setViewControllers(navigationController.viewControllers.filter { $0 !== controller && !($0 is GiftViewScreen) }, animated: true)
++            })
++        }
++        
+         presentExportAlertImpl = { [weak controller] in
+             guard let controller, case let .starGiftTransfer(_, reference, gift, _, canExportDate, _, savedToProfile) = source, let canExportDate else {
+                 return
+@@ -4255,7 +4287,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                                      Queue.mainQueue().after(0.3) {
                                          let tooltipController = UndoOverlayController(
                                              presentationData: presentationData,
@@ -92948,3 +93159,138 @@ index 6d1bc090..505823f2 100644
      let schemes = ["http://", "https://", ""]
      
      return ApplicationSpecificNotice.getSecretChatLinkPreviews(accountManager: context.sharedContext.accountManager)
+diff --git a/submodules/WalletContext/Sources/DeltaGramAddress.swift b/submodules/WalletContext/Sources/DeltaGramAddress.swift
+new file mode 100644
+index 00000000..d51d3706
+--- /dev/null
++++ b/submodules/WalletContext/Sources/DeltaGramAddress.swift
+@@ -0,0 +1,129 @@
++import Foundation
++import UIKit
++import TelegramCore
++
++/// Whose DeltaGram wallet an address, a .ton domain or a DG label is.
++public struct DeltaGramWalletOwner {
++    public let userId: Int64
++    public let title: String
++}
++
++private func isDeltaGramWalletAddress(_ text: String) -> Bool {
++    return text.range(of: "^(DG[0-9]{1,18}|[A-Za-z0-9+/_-]{48}|[A-Za-z0-9_]{1,32}\\.[Tt][Oo][Nn])$", options: .regularExpression) != nil
++}
++
++private func resolveDeltaGramWallet(account: Account, address: String, completion: @escaping (DeltaGramWalletOwner?, String) -> Void) {
++    var allowed = CharacterSet.alphanumerics
++    allowed.insert(charactersIn: "-_.")
++    let path = "/api/wallet/resolve?address=" + (address.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
++    guard let url = URL(string: "https://deltagram.lol" + path) else {
++        completion(nil, "Не удалось проверить адрес")
++        return
++    }
++    var request = URLRequest(url: url, timeoutInterval: 20.0)
++    request.setValue("DeltaGramIOS", forHTTPHeaderField: "User-Agent")
++    if let authorization = deltaGramAuthorizationHeader(account: account, method: "GET", path: path, body: nil) {
++        request.setValue(authorization, forHTTPHeaderField: "Authorization")
++    }
++    URLSession.shared.dataTask(with: request, completionHandler: { data, response, _ in
++        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
++        let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0, options: []) } as? [String: Any]
++        var owner: DeltaGramWalletOwner?
++        if status == 200, let userId = (json?["user_id"] as? NSNumber)?.int64Value, userId != 0 {
++            let name = json?["name"] as? String ?? ""
++            let username = json?["username"] as? String ?? ""
++            owner = DeltaGramWalletOwner(userId: userId, title: username.isEmpty ? name : (name.isEmpty ? "@\(username)" : "\(name) (@\(username))"))
++        }
++        let error: String
++        switch status {
++        case 404:
++            error = "Такого кошелька нет в DeltaGram"
++        case 409:
++            error = "Этот адрес указан у нескольких людей. Попросите домен .ton или адрес DG…"
++        default:
++            error = "Не удалось проверить адрес"
++        }
++        DispatchQueue.main.async {
++            completion(owner, error)
++        }
++    }).resume()
++}
++
++private func deltaGramAlert(_ text: String) -> UIAlertController {
++    let alert = UIAlertController(title: nil, message: text, preferredStyle: .alert)
++    alert.addAction(UIAlertAction(title: "OK", style: .default, handler: nil))
++    return alert
++}
++
++/// Asks for a wallet address, finds whose wallet it is and asks again with the recipient's name. `usernames` allows a
++/// @username too, which the server checks itself (the owner's ID is then 0).
++public func deltaGramAskWalletAddress(account: Account, title: String, message: String, action: String, usernames: Bool, present: @escaping (UIViewController) -> Void, commit: @escaping (String, DeltaGramWalletOwner) -> Void) {
++    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
++    alert.addTextField(configurationHandler: { field in
++        field.placeholder = usernames ? "@username, адрес или имя.ton" : "UQ…, имя.ton или DG…"
++        field.autocorrectionType = .no
++        field.autocapitalizationType = .none
++        field.keyboardType = .asciiCapable
++        field.clearButtonMode = .whileEditing
++    })
++    let confirm: (String, DeltaGramWalletOwner) -> Void = { address, owner in
++        let question = UIAlertController(title: title, message: "Получатель: \(owner.title). Отменить это будет нельзя.", preferredStyle: .alert)
++        question.addAction(UIAlertAction(title: "Отмена", style: .cancel, handler: nil))
++        question.addAction(UIAlertAction(title: action, style: .default, handler: { _ in
++            commit(address, owner)
++        }))
++        present(question)
++    }
++    alert.addAction(UIAlertAction(title: "Отмена", style: .cancel, handler: nil))
++    alert.addAction(UIAlertAction(title: "Далее", style: .default, handler: { [weak alert] _ in
++        let address = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        if isDeltaGramWalletAddress(address) {
++            resolveDeltaGramWallet(account: account, address: address, completion: { owner, error in
++                if let owner {
++                    confirm(address, owner)
++                } else {
++                    present(deltaGramAlert(error))
++                }
++            })
++        } else if usernames, address.range(of: "^@?[A-Za-z][A-Za-z0-9_]{2,31}$", options: .regularExpression) != nil {
++            let username = address.hasPrefix("@") ? address : "@" + address
++            confirm(username, DeltaGramWalletOwner(userId: 0, title: username))
++        } else {
++            present(deltaGramAlert(usernames ? "Введите @username или адрес кошелька" : "Введите адрес кошелька DeltaGram"))
++        }
++    }))
++    present(alert)
++}
++
++/// "Send via Blockchain": an NFT gift, from the profile or the wallet, goes straight to the wallet with this address.
++public func deltaGramSendGiftToAddress(account: Account, slug: String, name: String, present: @escaping (UIViewController) -> Void, completion: @escaping () -> Void) {
++    deltaGramAskWalletAddress(account: account, title: "Отправить через блокчейн", message: "Вставьте адрес кошелька DeltaGram или домен .ton, и \(name) сразу окажется в этом кошельке.", action: "Отправить", usernames: false, present: present, commit: { address, owner in
++        deltaGramSendGift(account: account, slug: slug, toAddress: address, userId: owner.userId, completion: { error in
++            if let error {
++                present(deltaGramAlert(deltaGramGiftErrorText(error)))
++                return
++            }
++            completion()
++            present(deltaGramAlert(owner.userId == account.peerId.id._internalGetInt64Value() ? "\(name) в вашем кошельке" : "\(name) отправлен: \(owner.title)"))
++        })
++    })
++}
++
++private func deltaGramGiftErrorText(_ code: String) -> String {
++    switch code {
++    case "NFT_BUSY":
++        return "Подарок сейчас в аренде или на маркете аренды"
++    case "NFT_FOR_SALE":
++        return "Сначала снимите подарок с продажи и отклоните предложения"
++    case "STARGIFT_WITHDRAWAL_UNAVAILABLE":
++        return "Этот подарок сейчас нельзя перенести"
++    case "NFT_NOT_IN_WALLET", "NFT_INVALID", "STARGIFT_INVALID":
++        return "Подарок уже перенесён"
++    case "WALLET_ADDRESS_UNKNOWN":
++        return "Такого кошелька нет в DeltaGram"
++    case "WALLET_ADDRESS_AMBIGUOUS":
++        return "Этот адрес указан у нескольких людей. Попросите домен .ton или адрес DG…"
++    default:
++        return "Не получилось, попробуйте ещё раз"
++    }
++}

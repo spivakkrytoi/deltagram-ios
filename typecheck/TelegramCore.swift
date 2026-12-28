@@ -56,3 +56,4 @@ public struct PreferencesEntry { public func get<T: Decodable>(_ type: T.Type) -
 public struct AccountSharedDataView<Types> { public let entries: [ValueBoxKey: PreferencesEntry] }
 public struct TelegramAccountManagerTypes {}
 public final class AccountManager<Types> { public func sharedData(keys: Set<ValueBoxKey>) -> Signal<AccountSharedDataView<Types>, NoError> { fatalError() } }
+public func deltaGramSendGift(account: Account, slug: String, toAddress: String, userId: Int64, completion: @escaping (String?) -> Void) {}
