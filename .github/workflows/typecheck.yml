@@ -69,3 +69,17 @@ jobs:
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck $D/DeltaGramNamePrefix.swift
           ! grep -n "^import Postbox" $D/DeltaGram*.swift
+      # Paid messages reach into many modules: the price itself in full, the edited files by syntax.
+      - name: Paid messages
+        run: |
+          set -e
+          cd src
+          grep -E '^diff --git ' ../patches/deltagram.patch | sed 's#^diff --git a/.* b/##' | grep -E '/(ChatControllerPaidMessage|ChatControllerForwardMessages|ChatMessagePaymentAlertController|ChatEmptyNode|ChatTextInputActionButtonsNode|ChatTextInputPanelNode|ChatFeePanelNode|MessagePriceItem|ShareScreenMessagingRequirement|SendInviteLinkScreen|StoryItemSetContainerViewSendMessage|IncomingMessagePrivacyScreen|SelectablePeerNode|WebAppMessagePreviewScreen|PendingMessageManager|ServiceMessageStrings)[.]swift$' | sort -u > ../paid.txt
+          test "$(wc -l < ../paid.txt)" -eq 16
+          while IFS= read -r f; do
+            git checkout -q FETCH_HEAD -- "$f"
+            git apply --whitespace=nowarn --include="$f" ../patches/deltagram.patch
+            swiftc -frontend -parse "$f"
+          done < ../paid.txt
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck submodules/TelegramCore/Sources/DeltaGram/DeltaGramMessagePrice.swift
