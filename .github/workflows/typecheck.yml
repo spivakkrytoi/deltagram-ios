@@ -67,7 +67,5 @@ jobs:
           git apply --whitespace=nowarn --include="$D/*" ../patches/deltagram.patch
           swiftc -frontend -parse $D/ChatMessageBubbleItemNode.swift
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          mkdir -p ../prefix && cd ../prefix
-          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -module-name Postbox -parse-as-library -emit-module -emit-module-path Postbox.swiftmodule ../typecheck/prefix/Postbox.swift
-          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -module-name TelegramCore -parse-as-library -emit-module -emit-module-path TelegramCore.swiftmodule -I . ../typecheck/prefix/TelegramCore.swift
-          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck -I . ../src/$D/DeltaGramNamePrefix.swift
+          swiftc -swift-version 5 -sdk "$SDK" -target arm64-apple-ios15.0 -warnings-as-errors -parse-as-library -typecheck $D/DeltaGramNamePrefix.swift
+          ! grep -n "^import Postbox" $D/DeltaGram*.swift

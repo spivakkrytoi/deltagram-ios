@@ -35024,10 +35024,32 @@ index ed6f4402..7b521441 100644
          "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
          "//submodules/SSignalKit/SSignalKit:SSignalKit",
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
-index 6013f525..06282cb9 100644
+index 6013f525..93c68aa4 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
-@@ -242,6 +242,10 @@ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([
+@@ -123,6 +123,21 @@ private final class ChatMessageBubbleClippingNode: ASDisplayNode {
+     }
+ }
+ 
++/// DeltaGram: the prefix shown over `message`: only in groups, and only for messages of people.
++private func deltaGramNamePrefix(message: Message) -> DeltaGramNamePrefix? {
++    guard let author = message.author, author.id.namespace == Namespaces.Peer.CloudUser else {
++        return nil
++    }
++    if let channel = message.peers[message.id.peerId] as? TelegramChannel {
++        if case .broadcast = channel.info {
++            return nil
++        }
++    } else if !(message.peers[message.id.peerId] is TelegramGroup) {
++        return nil
++    }
++    return DeltaGramNamePrefixes.shared.prefix(userId: author.id.id._internalGetInt64Value())
++}
++
+ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([(Message, AnyClass, ChatMessageEntryAttributes, BubbleItemAttributes)], Bool, Bool, Bool) {
+     var result: [(Message, AnyClass, ChatMessageEntryAttributes, BubbleItemAttributes)] = []
+     var skipText = false
+@@ -242,6 +257,10 @@ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([
                      result.append((message, ChatMessageCallBubbleContentNode.self, itemAttributes, BubbleItemAttributes(isAttachment: false, neighborType: .text, neighborSpacing: .default)))
                  } else if case .giftPremium = action.action {
                      result.append((message, ChatMessageGiftBubbleContentNode.self, itemAttributes, BubbleItemAttributes(isAttachment: false, neighborType: .text, neighborSpacing: .default)))
@@ -35038,7 +35060,7 @@ index 6013f525..06282cb9 100644
                  } else if case .giftStars = action.action {
                      result.append((message, ChatMessageGiftBubbleContentNode.self, itemAttributes, BubbleItemAttributes(isAttachment: false, neighborType: .text, neighborSpacing: .default)))
                  } else if case .giftTon = action.action {
-@@ -838,6 +842,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -838,6 +857,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
      
      private var rankButtonNode: HighlightTrackingButtonNode?
      private var rankBackgroundNode: ASImageNode?
@@ -35048,12 +35070,12 @@ index 6013f525..06282cb9 100644
      private var rankBadgeNode: TextNode?
      
      private var ephemeralBadgeBackgroundNode: ASImageNode?
-@@ -1011,6 +1018,13 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -1011,6 +1033,13 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          
          super.init(rotated: rotated)
          
 +        self.namePrefixObserver = NotificationCenter.default.addObserver(forName: DeltaGramNamePrefixes.didUpdateNotification, object: nil, queue: .main, using: { [weak self] _ in
-+            guard let self, let item = self.item, DeltaGramNamePrefixes.shared.prefix(message: item.content.firstMessage) != self.namePrefix else {
++            guard let self, let item = self.item, deltaGramNamePrefix(message: item.content.firstMessage) != self.namePrefix else {
 +                return
 +            }
 +            item.controllerInteraction.requestMessageUpdate(item.message.id, false, nil)
@@ -35062,7 +35084,7 @@ index 6013f525..06282cb9 100644
          //self.addSubnode(self.debugNode)
          
          self.mainContainerNode.shouldBeginWithCustomActivationProcess = { [weak self] location in
-@@ -1170,6 +1184,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -1170,6 +1199,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
      }
      
      deinit {
@@ -35072,16 +35094,16 @@ index 6013f525..06282cb9 100644
      }
  
      override public func updateTrailingItemSpace(_ height: CGFloat, transition: ContainedViewLayoutTransition) {
-@@ -3037,6 +3054,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -3037,6 +3069,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          var bubblelessHeaderTime: BubblelessHeaderTime?
          var bubblelessHeaderRankOffset: CGFloat?
          var rankBadgeNodeSizeApply: (CGSize, () -> TextNode?, UIColor?) = (CGSize(), { nil }, nil)
 +        // DeltaGram: a granted prefix replaces the chat's own rank.
-+        let namePrefix = incoming && !isCrosspostFromChannel ? DeltaGramNamePrefixes.shared.prefix(message: firstMessage) : nil
++        let namePrefix = incoming && !isCrosspostFromChannel ? deltaGramNamePrefix(message: firstMessage) : nil
          var ephemeralBadgeOriginY: CGFloat = 0.0
          var ephemeralBadgeNodeSizeApply: (CGSize, CGSize, () -> TextNode?) = (CGSize(), CGSize(), { nil })
          var boostNodeSizeApply: (CGSize, () -> TextNode?) = (CGSize(), { nil })
-@@ -3083,7 +3102,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -3083,7 +3117,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                  var rankBadgeColor: UIColor?
                  var boostBadgeString: NSAttributedString?
                  if incoming {
@@ -35093,7 +35115,7 @@ index 6013f525..06282cb9 100644
                          var defaultRankColor = messageTheme.secondaryTextColor
                          let string: String
                          switch authorRank {
-@@ -4315,6 +4337,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -4315,6 +4352,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                  currentCredibilityIcon: currentCredibilityIcon,
                  authorVerificationIcon: authorVerificationIcon,
                  rankBadgeNodeSizeApply: rankBadgeNodeSizeApply,
@@ -35101,7 +35123,7 @@ index 6013f525..06282cb9 100644
                  ephemeralBadgeNodeSizeApply: ephemeralBadgeNodeSizeApply,
                  ephemeralBadgeOriginY: layoutInsets.top + ephemeralBadgeOriginY + detachedContentNodesHeight + additionalTopHeight,
                  ephemeralBadgeIconSize: ephemeralBadgeIconSize,
-@@ -4400,6 +4423,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -4400,6 +4438,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          currentCredibilityIcon: (EmojiStatusComponent.Content, UIColor?)?,
          authorVerificationIcon: EmojiStatusComponent.Content?,
          rankBadgeNodeSizeApply: (CGSize, () -> TextNode?, UIColor?),
@@ -35109,7 +35131,7 @@ index 6013f525..06282cb9 100644
          ephemeralBadgeNodeSizeApply: (CGSize, CGSize, () -> TextNode?),
          ephemeralBadgeOriginY: CGFloat,
          ephemeralBadgeIconSize: CGSize,
-@@ -4474,6 +4498,14 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -4474,6 +4513,14 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          
          strongSelf.authorNameColor = authorNameColor
          strongSelf.authorRank = authorRank
@@ -35124,7 +35146,7 @@ index 6013f525..06282cb9 100644
          
          strongSelf.replyRecognizer?.allowBothDirections = false//!item.context.sharedContext.immediateExperimentalUISettings.unidirectionalSwipeToReply
          strongSelf.view.disablesInteractiveTransitionGestureRecognizer = false//!item.context.sharedContext.immediateExperimentalUISettings.unidirectionalSwipeToReply
-@@ -5117,7 +5149,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -5117,7 +5164,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                  
                  var rankBackgroundColor: UIColor
                  var rankBackgroundBaseAlpha: CGFloat = 0.0
@@ -35136,7 +35158,7 @@ index 6013f525..06282cb9 100644
                      rankBackgroundColor = rankBadgeColor.withMultipliedAlpha(0.2)
                      rankBackgroundBaseAlpha = 0.5
                  } else {
-@@ -5145,6 +5180,20 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -5145,6 +5195,20 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                      animation.animator.updateAlpha(layer: rankBackgroundNode.layer, alpha: hasTitleTopicNavigation ? 0.0 : rankBackgroundBaseAlpha, completion: nil)
                  }
              
@@ -35157,7 +35179,7 @@ index 6013f525..06282cb9 100644
                  let rankButtonNode: HighlightTrackingButtonNode
                  if let currentButton = strongSelf.rankButtonNode {
                      rankButtonNode = currentButton
-@@ -8150,7 +8199,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -8150,7 +8214,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          item.controllerInteraction.openGroupBoostInfo(peer.id, boostCount)
      }
      @objc private func rankButtonPressed() {
@@ -35168,14 +35190,12 @@ index 6013f525..06282cb9 100644
          var rank: String = ""
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/DeltaGramNamePrefix.swift b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/DeltaGramNamePrefix.swift
 new file mode 100644
-index 00000000..bdca869c
+index 00000000..1c59db8e
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/DeltaGramNamePrefix.swift
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,210 @@
 +import Foundation
 +import UIKit
-+import Postbox
-+import TelegramCore
 +
 +/// DeltaGram: a decorated label shown next to a user's name in groups. Operators grant it in the admin panel, and the
 +/// public registry carries its look too, so a new style needs no app update.
@@ -35231,20 +35251,9 @@ index 00000000..bdca869c
 +    private init() {
 +    }
 +
-+    /// The prefix shown over `message`: only in groups, and only for messages of people.
-+    func prefix(message: Message) -> DeltaGramNamePrefix? {
-+        guard let author = message.author, author.id.namespace == Namespaces.Peer.CloudUser else {
-+            return nil
-+        }
-+        if let channel = message.peers[message.id.peerId] as? TelegramChannel {
-+            if case .broadcast = channel.info {
-+                return nil
-+            }
-+        } else if !(message.peers[message.id.peerId] is TelegramGroup) {
-+            return nil
-+        }
++    func prefix(userId: Int64) -> DeltaGramNamePrefix? {
 +        self.lock.lock()
-+        let result = self.prefixes[author.id.id._internalGetInt64Value()]
++        let result = self.prefixes[userId]
 +        let shouldStart = !self.isStarted
 +        self.isStarted = true
 +        self.lock.unlock()
