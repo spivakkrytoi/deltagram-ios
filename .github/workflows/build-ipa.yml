@@ -117,7 +117,7 @@ jobs:
         run: |
           set -ex
           cd "$SOURCE_DIR"
-          BUILD_NUMBER=$(( $(cat build_number_offset) + ${{ github.run_number }} + 100000 ))
+          BUILD_NUMBER=$(( $(cat build_number_offset) + ${{ github.run_number }} + 100020 ))
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')" >> "$GITHUB_ENV"
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs

@@ -34926,10 +34926,24 @@ index 994a988e..4c5c487c 100644
 +    return formatCollectibleNumber(gift.number, dateTimeFormat: dateTimeFormat)
 +}
 diff --git a/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift b/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift
-index 892a0954..14a62c23 100644
+index 892a0954..7b9743cf 100644
 --- a/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift
 +++ b/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift
-@@ -829,7 +829,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -131,7 +131,12 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+         for attribute in message.attributes {
+             if let attribute = attribute as? PaidStarsMessageAttribute {
+                 let messageCount = Int32(messageCount ?? 1)
+-                let price = strings.Notification_PaidMessage_Stars(Int32(clamping: attribute.stars.value) * messageCount)
++                let price: String
++                if DeltaGramMessagePrice.isGram(attribute.stars.value) {
++                    price = DeltaGramMessagePrice.text(cents: DeltaGramMessagePrice.cents(attribute.stars.value) * Int64(messageCount))
++                } else {
++                    price = strings.Notification_PaidMessage_Stars(Int32(clamping: attribute.stars.value) * messageCount)
++                }
+                 if message.author?.id == accountPeerId {
+                     if messageCount > 1 {
+                         let messagesString = strings.Notification_PaidMessage_Messages(messageCount)
+@@ -829,7 +834,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                          var file: TelegramMediaFile?
                          
                          if case let .unique(uniqueGift) = starGift {
@@ -34938,7 +34952,7 @@ index 892a0954..14a62c23 100644
                              for attribute in uniqueGift.attributes {
                                  if case let .model(_, fileValue, _, _) = attribute {
                                      file = fileValue
-@@ -888,7 +888,8 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -888,7 +893,8 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                      let starsPrice = strings.Notification_GiftStars_Stars(Int32(clamping: count))
                      attributedString = NSAttributedString(string: strings.Notification_GiftStars(starsPrice).string, font: titleFont, textColor: primaryTextColor)
                  } else {
@@ -34948,7 +34962,7 @@ index 892a0954..14a62c23 100644
                      if message.author?.id == accountPeerId {
                          attributedString = addAttributesToStringWithRanges(strings.Notification_StarsGift_SentYou(price)._tuple, body: bodyAttributes, argumentAttributes: [0: boldAttributes])
                      } else {
-@@ -1350,7 +1351,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -1350,7 +1356,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                                  case .ton:
                                      starsString = formatTonAmountText(resaleStars.amount.value, dateTimeFormat: dateTimeFormat, formatString: strings.Currency_Grams)
                                  }
@@ -34957,7 +34971,7 @@ index 892a0954..14a62c23 100644
                                  var peerName = ""
                                  if let name = message.peers[message.id.peerId].flatMap(EnginePeer.init)?.compactDisplayTitle {
                                      peerName = name
-@@ -1370,7 +1371,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -1370,7 +1376,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                                  }
                              } else if message.id.peerId == accountPeerId && assigned {
                                  let attributes: [Int: MarkdownAttributeSet] = [0: boldAttributes]
@@ -34966,7 +34980,7 @@ index 892a0954..14a62c23 100644
                                  attributedString = addAttributesToStringWithRanges(strings.Notification_StarsGift_Assigned(giftTitle)._tuple, body: bodyAttributes, argumentAttributes: attributes)
                              } else if !"".isEmpty, nameHidden && senderId != accountPeerId && message.author?.id != accountPeerId {
                                  attributedString = NSAttributedString(string: strings.Notification_StarsGift_SentSomeone, font: titleFont, textColor: primaryTextColor)
-@@ -1388,7 +1389,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -1388,7 +1394,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                                      if message.id.peerId == accountPeerId {
                                          attributedString = addAttributesToStringWithRanges(strings.Notification_StarsGift_BoughtForYouself(starsString)._tuple, body: bodyAttributes, argumentAttributes: [0: boldAttributes])
                                      } else {
@@ -34975,7 +34989,7 @@ index 892a0954..14a62c23 100644
                                          attributedString = addAttributesToStringWithRanges(strings.Notification_StarsGift_BoughtYou(giftTitle, starsString)._tuple, body: bodyAttributes, argumentAttributes: [0: boldAttributes, 1: boldAttributes])
                                      }
                                  } else {
-@@ -1428,7 +1429,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -1428,7 +1434,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                                      case .ton:
                                          starsString = formatTonAmountText(resaleStars.amount.value, dateTimeFormat: dateTimeFormat, formatString: strings.Currency_Grams)
                                      }
@@ -34984,7 +34998,7 @@ index 892a0954..14a62c23 100644
                                      attributes[1] = boldAttributes
                                      attributes[2] = boldAttributes
                                      attributedString = addAttributesToStringWithRanges(strings.Notification_StarsGift_Bought(peerName, giftTitle, starsString)._tuple, body: bodyAttributes, argumentAttributes: attributes)
-@@ -1739,7 +1740,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -1739,7 +1745,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                                  
                  let giftTitle: String
                  if case let .unique(gift) = gift {
@@ -34993,7 +35007,7 @@ index 892a0954..14a62c23 100644
                  } else {
                      giftTitle = ""
                  }
-@@ -1776,7 +1777,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -1776,7 +1782,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                  
                  let giftTitle: String
                  if case let .unique(gift) = gift {
@@ -35002,7 +35016,7 @@ index 892a0954..14a62c23 100644
                  } else {
                      giftTitle = ""
                  }
-@@ -2025,7 +2026,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
+@@ -2025,7 +2031,7 @@ public func universalServiceMessageString(presentationData: (PresentationTheme,
                  let priceString = formatTonAmountText(isBuyer ? offer.amount : offer.ownerAmount, dateTimeFormat: dateTimeFormat, formatString: strings.Currency_Grams)
                  let giftTitle: String
                  if case let .unique(gift) = offer.gift {
@@ -93905,5 +93919,619 @@ index 00000000..d51d3706
 +        return "Этот адрес указан у нескольких людей. Попросите домен .ton или адрес DG…"
 +    default:
 +        return "Не получилось, попробуйте ещё раз"
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift
+index 6b6a2d35..49ec1267 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift
+@@ -24,6 +24,9 @@ extension ChatControllerImpl {
+         }
+         if let sendPaidMessageStars = self.presentationInterfaceState.sendPaidMessageStars, self.presentationInterfaceState.interfaceState.editMessage == nil {
+             let totalAmount = sendPaidMessageStars.value * Int64(count)
++            let isGram = DeltaGramMessagePrice.isGram(sendPaidMessageStars.value)
++            let gramCents = DeltaGramMessagePrice.cents(sendPaidMessageStars.value) * Int64(count)
++            let requiredBalance = isGram ? DeltaGramMessagePrice.nanos(cents: gramCents) : totalAmount
+             
+             let _ = (ApplicationSpecificNotice.dismissedPaidMessageWarningNamespace(accountManager: self.context.sharedContext.accountManager, peerId: peer.id)
+             |> take(1)
+@@ -31,8 +34,9 @@ extension ChatControllerImpl {
+                 guard let self, let starsContext = self.context.starsContext else {
+                     return
+                 }
+-                if !alwaysAsk, let dismissedAmount, dismissedAmount == sendPaidMessageStars.value, let currentState = starsContext.currentState, currentState.balance.value > totalAmount {
+-                    if count < 3 && totalAmount < 100 {
++                let balanceContext = isGram ? self.context.tonContext : starsContext
++                if !alwaysAsk, let dismissedAmount, dismissedAmount == sendPaidMessageStars.value, let currentState = balanceContext?.currentState, currentState.balance.value > requiredBalance {
++                    if count < 3 && (isGram ? gramCents : totalAmount) < 100 {
+                         completion(false)
+                     } else {
+                         completion(true)
+@@ -68,7 +72,13 @@ extension ChatControllerImpl {
+                                 let _ = ApplicationSpecificNotice.setDismissedPaidMessageWarningNamespace(accountManager: self.context.sharedContext.accountManager, peerId: peer.id, amount: sendPaidMessageStars.value).start()
+                             }
+                             
+-                            if let currentState = starsContext.currentState, currentState.balance.value < totalAmount {
++                            if isGram {
++                                if let currentState = balanceContext?.currentState, currentState.balance.value < requiredBalance {
++                                    self.present(notEnoughGramAlertController(presentationData: self.presentationData, chatPeerId: self.context.account.peerId, cents: gramCents), in: .window(.root))
++                                } else {
++                                    completion(false)
++                                }
++                            } else if let currentState = starsContext.currentState, currentState.balance.value < totalAmount {
+                                 let _ = (self.context.engine.payments.starsTopUpOptions()
+                                 |> take(1)
+                                 |> deliverOnMainQueue).startStandalone(next: { [weak self] options in
+@@ -103,6 +113,11 @@ extension ChatControllerImpl {
+         guard let starsContext = self.context.starsContext, let peer = self.presentationInterfaceState.renderedPeer?.peer, let sendPaidMessageStars = self.presentationInterfaceState.sendPaidMessageStars else {
+             return
+         }
++        if DeltaGramMessagePrice.isGram(sendPaidMessageStars.value) {
++            self.context.tonContext?.load(force: true)
++            self.present(notEnoughGramAlertController(presentationData: self.presentationData, chatPeerId: self.context.account.peerId, cents: DeltaGramMessagePrice.cents(sendPaidMessageStars.value)), in: .window(.root))
++            return
++        }
+         starsContext.load(force: true)
+         
+         guard !self.isLoadingFailedPaidMessageTopUp, self.failedPaidMessageTopUpController == nil else {
+@@ -139,7 +154,8 @@ extension ChatControllerImpl {
+         }
+         
+         let title = self.presentationData.strings.Chat_PaidMessage_Sent_Title(count)
+-        let text = self.presentationData.strings.Chat_PaidMessage_Sent_Text(self.presentationData.strings.Chat_PaidMessage_Sent_Text_Stars(Int32(clamping: amount.value * Int64(count)))).string
++        let price = DeltaGramMessagePrice.isGram(amount.value) ? DeltaGramMessagePrice.text(cents: DeltaGramMessagePrice.cents(amount.value) * Int64(count)) : self.presentationData.strings.Chat_PaidMessage_Sent_Text_Stars(Int32(clamping: amount.value * Int64(count)))
++        let text = self.presentationData.strings.Chat_PaidMessage_Sent_Text(price).string
+         let textItems: [AnimatedTextComponent.Item] = [
+             AnimatedTextComponent.Item(id: 0, content: .text(text))
+         ]
+diff --git a/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift b/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift
+index 6494d2ea..2dec1a4f 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift
+@@ -126,10 +126,15 @@ extension ChatControllerImpl {
+                         count += 1
+                     }
+                     var totalAmount: StarsAmount = .zero
++                    var totalGramCents: Int64 = 0
+                     var chargingPeers: [EngineRenderedPeer] = []
+                     for peer in renderedPeers {
+                         if let maybeAmount = sendPaidMessageStars[peer.peerId], let amount = maybeAmount {
+-                            totalAmount = totalAmount + amount
++                            if DeltaGramMessagePrice.isGram(amount.value) {
++                                totalGramCents += DeltaGramMessagePrice.cents(amount.value)
++                            } else {
++                                totalAmount = totalAmount + amount
++                            }
+                             chargingPeers.append(peer)
+                         }
+                     }
+@@ -332,7 +337,7 @@ extension ChatControllerImpl {
+                         }
+                     }
+                     
+-                    if totalAmount.value > 0 {
++                    if totalAmount.value > 0 || totalGramCents > 0 {
+                         let controller = chatMessagePaymentAlertController(
+                             context: nil,
+                             presentationData: strongSelf.presentationData,
+@@ -341,6 +346,7 @@ extension ChatControllerImpl {
+                             count: count,
+                             amount: totalAmount,
+                             totalAmount: totalAmount,
++                            totalGramCents: totalGramCents,
+                             hasCheck: false,
+                             navigationController: strongSelf.navigationController as? NavigationController,
+                             completion: { _ in
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessagePaymentAlertController/Sources/ChatMessagePaymentAlertController.swift b/submodules/TelegramUI/Components/Chat/ChatMessagePaymentAlertController/Sources/ChatMessagePaymentAlertController.swift
+index 42cb56e5..d1a59311 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessagePaymentAlertController/Sources/ChatMessagePaymentAlertController.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessagePaymentAlertController/Sources/ChatMessagePaymentAlertController.swift
+@@ -233,6 +233,7 @@ public func chatMessagePaymentAlertController(
+     count: Int32,
+     amount: StarsAmount,
+     totalAmount: StarsAmount?,
++    totalGramCents: Int64 = 0,
+     hasCheck: Bool = true,
+     navigationController: NavigationController?,
+     completion: @escaping (Bool) -> Void
+@@ -240,10 +241,24 @@ public func chatMessagePaymentAlertController(
+     let strings = presentationData.strings
+     
+     let messagesString = strings.Chat_PaidMessage_Confirm_Text_Messages(count)
++    
++    // `totalGramCents` is the part of the price in Grams when several chats are paid at once.
++    let gramCents = DeltaGramMessagePrice.cents(amount.value) + totalGramCents
++    let priceString: (StarsAmount, Int32) -> String = { amount, count in
++        var parts: [String] = []
++        if amount.value > 0 && !DeltaGramMessagePrice.isGram(amount.value) {
++            parts.append(strings.Chat_PaidMessage_Confirm_Text_Stars(Int32(clamping: amount.value * Int64(count))))
++        }
++        if gramCents > 0 {
++            parts.append(DeltaGramMessagePrice.text(cents: gramCents * Int64(count)))
++        }
++        return parts.joined(separator: " + ")
++    }
++    
+     let text: String
+     if peers.count == 1, let peer = peers.first {
+-        let amountString = strings.Chat_PaidMessage_Confirm_Text_Stars(Int32(clamping: amount.value))
+-        let totalString = strings.Chat_PaidMessage_Confirm_Text_Stars(Int32(clamping: amount.value * Int64(count)))
++        let amountString = priceString(amount, 1)
++        let totalString = priceString(amount, count)
+         if case let .channel(channel) = peer.chatOrMonoforumMainPeer, case .broadcast = channel.info {
+             text = strings.Chat_PaidMessage_Confirm_SingleComment_Text(EnginePeer(channel).compactDisplayTitle, amountString, totalString, messagesString).string
+         } else {
+@@ -252,7 +267,7 @@ public func chatMessagePaymentAlertController(
+     } else {
+         let amount = totalAmount ?? amount
+         let usersString = strings.Chat_PaidMessage_Confirm_Text_Users(Int32(peers.count))
+-        let totalString = strings.Chat_PaidMessage_Confirm_Text_Stars(Int32(clamping: amount.value * Int64(count)))
++        let totalString = priceString(amount, count)
+         text = strings.Chat_PaidMessage_Confirm_Multiple_Text(usersString, totalString, messagesString).string
+     }
+         
+@@ -293,11 +308,42 @@ public func chatMessagePaymentAlertController(
+             .init(title: strings.Common_Cancel)
+         ],
+         navigationController: navigationController,
+-        chatPeerId: context?.account.peerId ?? peers[0].peerId
++        chatPeerId: context?.account.peerId ?? peers[0].peerId,
++        currency: gramCents > 0 ? .ton : .stars
+     )
+     return alertController
+ }
+ 
++/// Tells that a message priced in Grams costs more than the Gram balance.
++public func notEnoughGramAlertController(
++    presentationData: PresentationData,
++    chatPeerId: EnginePeer.Id,
++    cents: Int64
++) -> ViewController {
++    let strings = presentationData.strings
++    let isCyrillic = ["ru", "uk", "be"].contains(where: { strings.baseLanguageCode.hasPrefix($0) })
++    let price = DeltaGramMessagePrice.text(cents: cents)
++    
++    return ChatMessagePaymentAlertController(
++        context: nil,
++        presentationData: presentationData,
++        content: [
++            AnyComponentWithIdentity(id: "title", component: AnyComponent(
++                AlertTitleComponent(title: isCyrillic ? "Недостаточно GRAM" : "Not Enough GRAM")
++            )),
++            AnyComponentWithIdentity(id: "text", component: AnyComponent(
++                AlertTextComponent(content: .plain(isCyrillic ? "Для отправки нужно \(price) на балансе." : "You need \(price) on your balance to send this."))
++            ))
++        ],
++        actions: [
++            .init(title: strings.Common_OK, type: .default)
++        ],
++        navigationController: nil,
++        chatPeerId: chatPeerId,
++        showBalance: false
++    )
++}
++
+ public func chatMessageRemovePaymentAlertController(
+     context: AccountContext? = nil,
+     presentationData: PresentationData,
+diff --git a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift
+index ac7f54bb..4280d380 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift
+@@ -1091,7 +1091,10 @@ public final class ChatEmptyNodePremiumRequiredChatContent: ASDisplayNode, ChatE
+     
+     @objc private func buttonPressed() {
+         if let interaction = self.interaction {
+-            if let _ = self.stars {
++            if let stars = self.stars {
++                if DeltaGramMessagePrice.isGram(stars) {
++                    return
++                }
+                 interaction.openStarsPurchase(nil)
+             } else {
+                 interaction.openPremiumRequiredForMessaging()
+@@ -1129,24 +1132,27 @@ public final class ChatEmptyNodePremiumRequiredChatContent: ASDisplayNode, ChatE
+             }
+         )
+         if let amount = self.stars {
+-            let starsString = presentationStringsFormattedNumber(Int32(amount), interfaceState.dateTimeFormat.groupingSeparator)
++            let isGram = DeltaGramMessagePrice.isGram(amount)
++            let priceString = isGram ? DeltaGramMessagePrice.text(amount) : " $ \(presentationStringsFormattedNumber(Int32(clamping: amount), interfaceState.dateTimeFormat.groupingSeparator))"
+             let rawText: String
+             
+             if let channel = interfaceState.renderedPeer?.peer as? TelegramChannel, channel.isMonoForum {
+-                rawText = interfaceState.strings.Chat_EmptyStateMonoforumPaid_Text(peerTitle, " $ \(starsString)").string
++                rawText = interfaceState.strings.Chat_EmptyStateMonoforumPaid_Text(peerTitle, priceString).string
+             } else if self.isPremiumDisabled {
+-                rawText = interfaceState.strings.Chat_EmptyStatePaidMessagingDisabled_Text(peerTitle, " $ \(starsString)").string
++                rawText = interfaceState.strings.Chat_EmptyStatePaidMessagingDisabled_Text(peerTitle, priceString).string
+             } else {
+-                rawText = interfaceState.strings.Chat_EmptyStatePaidMessaging_Text(peerTitle, " $ \(starsString)").string
++                rawText = interfaceState.strings.Chat_EmptyStatePaidMessaging_Text(peerTitle, priceString).string
+             }
+             let attributedString = parseMarkdownIntoAttributedString(rawText, attributes: attributes).mutableCopy() as! NSMutableAttributedString
+-            if let range = attributedString.string.range(of: "$") {
++            if !isGram, let range = attributedString.string.range(of: "$") {
+                 attributedString.addAttribute(.attachment, value: PresentationResourcesChat.chatEmptyStateStarIcon(interfaceState.theme)!, range: NSRange(range, in: attributedString.string))
+                 attributedString.addAttribute(.foregroundColor, value: serviceColor.primaryText, range: NSRange(range, in: attributedString.string))
+                 attributedString.addAttribute(.baselineOffset, value: 2.0, range: NSRange(range, in: attributedString.string))
+             }
+             text = attributedString
+-            actionText = interfaceState.strings.Chat_EmptyStatePaidMessaging_Action
++            if !isGram {
++                actionText = interfaceState.strings.Chat_EmptyStatePaidMessaging_Action
++            }
+         } else {
+             if let channel = interfaceState.renderedPeer?.peer as? TelegramChannel, channel.isMonoForum {
+                 let rawText = interfaceState.strings.Chat_EmptyStateMonoforum_Text(peerTitle).string
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputActionButtonsNode/Sources/ChatTextInputActionButtonsNode.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputActionButtonsNode/Sources/ChatTextInputActionButtonsNode.swift
+index 82140599..2937a490 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputActionButtonsNode/Sources/ChatTextInputActionButtonsNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputActionButtonsNode/Sources/ChatTextInputActionButtonsNode.swift
+@@ -457,6 +457,9 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
+                     segments.append(.number(intValue, NSAttributedString(string: String(char), font: font, textColor: interfaceState.theme.chat.inputPanel.actionControlForegroundColor)))
+                 }
+             }
++            if DeltaGramMessagePrice.isGram(amount) {
++                segments = [.text(0, NSAttributedString(string: DeltaGramMessagePrice.text(amount), font: font, textColor: interfaceState.theme.chat.inputPanel.actionControlForegroundColor))]
++            }
+             self.textNode.segments = segments
+             
+             let textSize = self.textNode.updateLayout(size: CGSize(width: 100.0, height: 100.0), animated: transition.isAnimated)
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+index 22e73b77..a7f14ae6 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+@@ -2605,8 +2605,12 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+                                 }
+                             } else {
+                                 if let sendPaidMessageStars = interfaceState.sendPaidMessageStars, interfaceState.interfaceState.editMessage == nil {
+-                                    placeholder = interfaceState.strings.Chat_InputTextPaidMessagePlaceholder(" # \(presentationStringsFormattedNumber(Int32(sendPaidMessageStars.value), interfaceState.dateTimeFormat.groupingSeparator))").string
+-                                    placeholderHasStar = true
++                                    if DeltaGramMessagePrice.isGram(sendPaidMessageStars.value) {
++                                        placeholder = interfaceState.strings.Chat_InputTextPaidMessagePlaceholder(DeltaGramMessagePrice.text(sendPaidMessageStars.value)).string
++                                    } else {
++                                        placeholder = interfaceState.strings.Chat_InputTextPaidMessagePlaceholder(" # \(presentationStringsFormattedNumber(Int32(sendPaidMessageStars.value), interfaceState.dateTimeFormat.groupingSeparator))").string
++                                        placeholderHasStar = true
++                                    }
+                                 } else {
+                                     placeholder = interfaceState.strings.Conversation_InputTextPlaceholder
+                                 }
+diff --git a/submodules/TelegramUI/Components/MessageFeeHeaderPanelComponent/Sources/ChatFeePanelNode.swift b/submodules/TelegramUI/Components/MessageFeeHeaderPanelComponent/Sources/ChatFeePanelNode.swift
+index 2fda8c1f..25033e55 100644
+--- a/submodules/TelegramUI/Components/MessageFeeHeaderPanelComponent/Sources/ChatFeePanelNode.swift
++++ b/submodules/TelegramUI/Components/MessageFeeHeaderPanelComponent/Sources/ChatFeePanelNode.swift
+@@ -92,7 +92,7 @@ final class ChatFeePanelNode: ASDisplayNode {
+             self.removeTextNode.attributedText = NSAttributedString(string: strings.Chat_PaidMessageFee_RemoveFee, font: Font.regular(17.0), textColor: theme.chat.inputPanel.panelControlColor)
+         }
+         
+-        let attributedText = NSMutableAttributedString(string: strings.Chat_PaidMessageFee_Text(info.peer.compactDisplayTitle, "⭐️\(info.value)").string, font: Font.regular(12.0), textColor: theme.rootController.navigationBar.secondaryTextColor)
++        let attributedText = NSMutableAttributedString(string: strings.Chat_PaidMessageFee_Text(info.peer.compactDisplayTitle, DeltaGramMessagePrice.isGram(info.value) ? DeltaGramMessagePrice.text(info.value) : "⭐️\(info.value)").string, font: Font.regular(12.0), textColor: theme.rootController.navigationBar.secondaryTextColor)
+         let range = (attributedText.string as NSString).range(of: "⭐️")
+         if range.location != NSNotFound {
+             attributedText.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: .stars(tinted: true)), range: range)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/MessagePriceItem/Sources/MessagePriceItem.swift b/submodules/TelegramUI/Components/PeerInfo/MessagePriceItem/Sources/MessagePriceItem.swift
+index 6525c6aa..2cee05aa 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/MessagePriceItem/Sources/MessagePriceItem.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/MessagePriceItem/Sources/MessagePriceItem.swift
+@@ -26,13 +26,15 @@ public final class MessagePriceItem: Equatable, ListViewItem, ItemListItem, List
+     let maxValue: Int64
+     let value: Int64
+     let price: String
++    /// Values are hundredths of a Gram.
++    let isGram: Bool
+     public let sectionId: ItemListSectionId
+     let updated: (Int64, Bool) -> Void
+     let openSetCustom: (() -> Void)?
+     let openPremiumInfo: (() -> Void)?
+     public let tag: ItemListItemTag?
+     
+-    public init(theme: PresentationTheme, strings: PresentationStrings, systemStyle: ItemListSystemStyle = .legacy, isEnabled: Bool, minValue: Int64, maxValue: Int64, value: Int64, price: String, sectionId: ItemListSectionId, updated: @escaping (Int64, Bool) -> Void, openSetCustom: (() -> Void)? = nil, openPremiumInfo: (() -> Void)? = nil, tag: ItemListItemTag? = nil) {
++    public init(theme: PresentationTheme, strings: PresentationStrings, systemStyle: ItemListSystemStyle = .legacy, isEnabled: Bool, minValue: Int64, maxValue: Int64, value: Int64, price: String, isGram: Bool = false, sectionId: ItemListSectionId, updated: @escaping (Int64, Bool) -> Void, openSetCustom: (() -> Void)? = nil, openPremiumInfo: (() -> Void)? = nil, tag: ItemListItemTag? = nil) {
+         self.theme = theme
+         self.strings = strings
+         self.systemStyle = systemStyle
+@@ -41,6 +43,7 @@ public final class MessagePriceItem: Equatable, ListViewItem, ItemListItem, List
+         self.maxValue = maxValue
+         self.value = value
+         self.price = price
++        self.isGram = isGram
+         self.sectionId = sectionId
+         self.updated = updated
+         self.openSetCustom = openSetCustom
+@@ -104,6 +107,9 @@ public final class MessagePriceItem: Equatable, ListViewItem, ItemListItem, List
+         if lhs.price != rhs.price {
+             return false
+         }
++        if lhs.isGram != rhs.isGram {
++            return false
++        }
+         if (lhs.openSetCustom == nil) != (rhs.openSetCustom == nil) {
+             return false
+         }
+@@ -395,10 +401,10 @@ private class MessagePriceItemNode: ListViewItemNode, ItemListItemNode {
+                     strongSelf.topStripeNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: layoutSize.width, height: separatorHeight))
+                     strongSelf.bottomStripeNode.frame = CGRect(origin: CGPoint(x: bottomStripeInset, y: contentSize.height + bottomStripeOffset), size: CGSize(width: layoutSize.width - bottomStripeInset - params.rightInset - separatorRightInset, height: separatorHeight))
+                     
+-                    strongSelf.leftTextNode.attributedText = NSAttributedString(string: "\(item.minValue)", font: Font.regular(13.0), textColor: item.theme.list.itemSecondaryTextColor)
+-                    strongSelf.rightTextNode.attributedText = NSAttributedString(string: "\(item.maxValue)", font: Font.regular(13.0), textColor: item.theme.list.itemSecondaryTextColor)
++                    strongSelf.leftTextNode.attributedText = NSAttributedString(string: item.isGram ? DeltaGramMessagePrice.number(cents: item.minValue) : "\(item.minValue)", font: Font.regular(13.0), textColor: item.theme.list.itemSecondaryTextColor)
++                    strongSelf.rightTextNode.attributedText = NSAttributedString(string: item.isGram ? DeltaGramMessagePrice.number(cents: item.maxValue) : "\(item.maxValue)", font: Font.regular(13.0), textColor: item.theme.list.itemSecondaryTextColor)
+                     
+-                    let centralLeftText = item.value == 0 ? item.strings.Stars_SendMessage_PriceFree : item.strings.Privacy_Messages_Stars(Int32(clamping: item.value))
++                    let centralLeftText = item.isGram ? DeltaGramMessagePrice.text(cents: item.value) : item.value == 0 ? item.strings.Stars_SendMessage_PriceFree : item.strings.Privacy_Messages_Stars(Int32(clamping: item.value))
+                     
+                     strongSelf.centerLeftTextNode.attributedText = NSAttributedString(string: centralLeftText, font: textFont, textColor: item.openSetCustom != nil && item.isEnabled ? item.theme.list.itemAccentColor : item.theme.list.itemPrimaryTextColor)
+                     strongSelf.centerRightTextNode.attributedText = NSAttributedString(string: item.price, font: smallTextFont, textColor: item.openSetCustom != nil && item.isEnabled ? item.theme.list.itemAccentColor.withMultipliedAlpha(0.5) : item.theme.list.itemSecondaryTextColor)
+diff --git a/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenMessagingRequirement.swift b/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenMessagingRequirement.swift
+index cddb5997..0caf4917 100644
+--- a/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenMessagingRequirement.swift
++++ b/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenMessagingRequirement.swift
+@@ -36,9 +36,9 @@ final class ShareScreenMessagingBadge: UIView {
+             self.background.image = PresentationResourcesChatList.shareAvatarStarsLockBadgeInnerBackground(theme)
+             self.background.tintColor = theme.actionSheet.controlAccentColor
+             self.label.isHidden = false
+-            let text = NSMutableAttributedString(string: "⭐️\(presentationStringsFormattedNumber(Int32(clamping: stars.value), " "))", font: Font.with(size: 9.0, design: .round, weight: .bold), textColor: theme.list.itemCheckColors.foregroundColor)
++            let text = NSMutableAttributedString(string: DeltaGramMessagePrice.isGram(stars.value) ? DeltaGramMessagePrice.text(stars.value) : "⭐️\(presentationStringsFormattedNumber(Int32(clamping: stars.value), " "))", font: Font.with(size: 9.0, design: .round, weight: .bold), textColor: theme.list.itemCheckColors.foregroundColor)
+             let range = (text.string as NSString).range(of: "⭐️")
+-            if let image = UIImage(bundleImageName: "Premium/SendStarsPeerBadgeStarIcon") {
++            if range.location != NSNotFound, let image = UIImage(bundleImageName: "Premium/SendStarsPeerBadgeStarIcon") {
+                 text.addAttribute(.attachment, value: image, range: range)
+                 text.addAttribute(.baselineOffset, value: 1.5, range: range)
+                 text.addAttribute(.kern, value: -0.8, range: NSRange(location: 0, length: text.length))
+diff --git a/submodules/TelegramUI/Components/SendInviteLinkScreen/Sources/SendInviteLinkScreen.swift b/submodules/TelegramUI/Components/SendInviteLinkScreen/Sources/SendInviteLinkScreen.swift
+index 97c6ada2..ce037d96 100644
+--- a/submodules/TelegramUI/Components/SendInviteLinkScreen/Sources/SendInviteLinkScreen.swift
++++ b/submodules/TelegramUI/Components/SendInviteLinkScreen/Sources/SendInviteLinkScreen.swift
+@@ -893,12 +893,17 @@ final class SendInviteLinkScreenComponent: Component {
+                 return
+             }
+             var totalAmount: StarsAmount = .zero
++            var totalGramCents: Int64 = 0
+             for peer in peers {
+                 if let amount = requiresStars[peer.peerId] {
+-                    totalAmount = totalAmount + amount
++                    if DeltaGramMessagePrice.isGram(amount.value) {
++                        totalGramCents += DeltaGramMessagePrice.cents(amount.value)
++                    } else {
++                        totalAmount = totalAmount + amount
++                    }
+                 }
+             }
+-            if totalAmount.value > 0 {
++            if totalAmount.value > 0 || totalGramCents > 0 {
+                 let controller = chatMessagePaymentAlertController(
+                     context: component.context,
+                     presentationData: component.context.sharedContext.currentPresentationData.with { $0 },
+@@ -907,6 +912,7 @@ final class SendInviteLinkScreenComponent: Component {
+                     count: 1,
+                     amount: totalAmount,
+                     totalAmount: totalAmount,
++                    totalGramCents: totalGramCents,
+                     hasCheck: false,
+                     navigationController: self.environment?.controller()?.navigationController as? NavigationController,
+                     completion: { _ in
+diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift
+index 67ff0d7a..4f66ddb8 100644
+--- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift
++++ b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift
+@@ -618,6 +618,15 @@ final class StoryItemSetContainerSendMessage: @unchecked(Sendable) {
+                 }
+                 let peerId = component.slice.effectivePeer.id
+                 let totalAmount = sendPaidMessageStars.value
++                if DeltaGramMessagePrice.isGram(totalAmount) {
++                    let cents = DeltaGramMessagePrice.cents(totalAmount)
++                    if let currentState = component.context.tonContext?.currentState, currentState.balance.value < DeltaGramMessagePrice.nanos(cents: cents) {
++                        component.controller()?.present(notEnoughGramAlertController(presentationData: presentationData, chatPeerId: peerId, cents: cents), in: .window(.root))
++                    } else {
++                        completion()
++                    }
++                    return
++                }
+                 if let currentState = starsContext.currentState, currentState.balance.value < totalAmount {
+                     let _ = (component.context.engine.payments.starsTopUpOptions()
+                     |> take(1)
+diff --git a/submodules/SettingsUI/Sources/Privacy and Security/IncomingMessagePrivacyScreen.swift b/submodules/SettingsUI/Sources/Privacy and Security/IncomingMessagePrivacyScreen.swift
+index f390f231..137735d3 100644
+--- a/submodules/SettingsUI/Sources/Privacy and Security/IncomingMessagePrivacyScreen.swift	
++++ b/submodules/SettingsUI/Sources/Privacy and Security/IncomingMessagePrivacyScreen.swift	
+@@ -68,7 +68,8 @@ private enum GlobalAutoremoveEntry: ItemListNodeEntry {
+     case optionChargeForMessages(value: GlobalPrivacySettings.NonContactChatsPrivacy, isEnabled: Bool)
+     case footer(value: GlobalPrivacySettings.NonContactChatsPrivacy)
+     case priceHeader
+-    case price(value: Int64, maxValue: Int64, price: String, isEnabled: Bool)
++    case currency(isGram: Bool, isSelected: Bool, isEnabled: Bool)
++    case price(value: Int64, maxValue: Int64, price: String, isGram: Bool, isEnabled: Bool)
+     case priceInfo(commission: Int32, value: String)
+     case exceptionsHeader
+     case exceptions(count: Int)
+@@ -81,7 +82,7 @@ private enum GlobalAutoremoveEntry: ItemListNodeEntry {
+             return IncomingMessagePrivacySection.header.rawValue
+         case .info:
+             return IncomingMessagePrivacySection.info.rawValue
+-        case .priceHeader, .price, .priceInfo:
++        case .priceHeader, .currency, .price, .priceInfo:
+             return IncomingMessagePrivacySection.price.rawValue
+         case .exceptionsHeader, .exceptions, .exceptionsInfo:
+             return IncomingMessagePrivacySection.exceptions.rawValue
+@@ -108,16 +109,18 @@ private enum GlobalAutoremoveEntry: ItemListNodeEntry {
+             return 5
+         case .priceHeader:
+             return 6
++        case let .currency(isGram, _, _):
++            return isGram ? 8 : 7
+         case .price:
+-            return 7
++            return 9
+         case .priceInfo:
+-            return 8
++            return 10
+         case .exceptionsHeader:
+-            return 9
++            return 11
+         case .exceptions:
+-            return 10
++            return 12
+         case .exceptionsInfo:
+-            return 11
++            return 13
+         }
+     }
+     
+@@ -164,10 +167,18 @@ private enum GlobalAutoremoveEntry: ItemListNodeEntry {
+             })
+         case .priceHeader:
+             return ItemListSectionHeaderItem(presentationData: presentationData, text: presentationData.strings.Privacy_Messages_MessagePrice, sectionId: self.section)
+-        case let .price(value, maxValue, price, isEnabled):
+-            return MessagePriceItem(theme: presentationData.theme, strings: presentationData.strings, systemStyle: .glass, isEnabled: isEnabled, minValue: 1, maxValue: maxValue, value: value, price: price, sectionId: self.section, updated: { value, _ in
+-                arguments.updateValue(.paidMessages(StarsAmount(value: value, nanos: 0)))
+-            }, openSetCustom: {
++        case let .currency(isGram, isSelected, isEnabled):
++            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: isGram ? "GRAM" : "Telegram Stars", style: .left, checked: isSelected, zeroSeparatorInsets: false, sectionId: self.section, action: {
++                if !isEnabled {
++                    arguments.openPremiumInfo()
++                } else if !isSelected {
++                    arguments.updateValue(.paidMessages(StarsAmount(value: isGram ? DeltaGramMessagePrice.gramBase + 100 : 400, nanos: 0)))
++                }
++            })
++        case let .price(value, maxValue, price, isGram, isEnabled):
++            return MessagePriceItem(theme: presentationData.theme, strings: presentationData.strings, systemStyle: .glass, isEnabled: isEnabled, minValue: 1, maxValue: maxValue, value: value, price: price, isGram: isGram, sectionId: self.section, updated: { value, _ in
++                arguments.updateValue(.paidMessages(StarsAmount(value: isGram ? DeltaGramMessagePrice.gramBase + max(1, value) : value, nanos: 0)))
++            }, openSetCustom: isGram ? nil : {
+                 arguments.openSetCustomStarsAmount()
+             }, openPremiumInfo: {
+                 arguments.openPremiumInfo()
+@@ -209,8 +220,18 @@ private func incomingMessagePrivacyScreenEntries(presentationData: PresentationD
+         
+         let price = "~\(formatTonUsdValue(amount.value, divide: false, rate: usdRate, dateTimeFormat: presentationData.dateTimeFormat))"
+         
+-        entries.append(.price(value: amount.value, maxValue: configuration.paidMessageMaxAmount, price: price, isEnabled: isPremium))
+-        entries.append(.priceInfo(commission: configuration.paidMessageCommissionPermille / 10, value: price))
++        let isGram = DeltaGramMessagePrice.isGram(amount.value)
++        entries.append(.currency(isGram: false, isSelected: !isGram, isEnabled: isPremium))
++        entries.append(.currency(isGram: true, isSelected: isGram, isEnabled: isPremium))
++        if isGram {
++            let cents = DeltaGramMessagePrice.cents(amount.value)
++            let income = (cents * Int64(configuration.paidMessageCommissionPermille) + 999) / 1000
++            entries.append(.price(value: cents, maxValue: DeltaGramMessagePrice.maxGramCents, price: "", isGram: true, isEnabled: isPremium))
++            entries.append(.priceInfo(commission: configuration.paidMessageCommissionPermille / 10, value: DeltaGramMessagePrice.text(cents: income)))
++        } else {
++            entries.append(.price(value: amount.value, maxValue: configuration.paidMessageMaxAmount, price: price, isGram: false, isEnabled: isPremium))
++            entries.append(.priceInfo(commission: configuration.paidMessageCommissionPermille / 10, value: price))
++        }
+         
+         if isPremium {
+             entries.append(.exceptionsHeader)
+diff --git a/submodules/SelectablePeerNode/Sources/SelectablePeerNode.swift b/submodules/SelectablePeerNode/Sources/SelectablePeerNode.swift
+index fe92330e..455c3744 100644
+--- a/submodules/SelectablePeerNode/Sources/SelectablePeerNode.swift
++++ b/submodules/SelectablePeerNode/Sources/SelectablePeerNode.swift
+@@ -304,7 +304,7 @@ public final class SelectablePeerNode: ASDisplayNode {
+                 self.avatarNodeContainer.view.addSubview(avatarBadgeLabel)
+             }
+             
+-            let badgeString = NSMutableAttributedString(string: "⭐️\(presentationStringsFormattedNumber(Int32(requiresStars), " "))", font: Font.with(size: 9.0, design: .round , weight: .bold), textColor: theme.list.itemCheckColors.foregroundColor)
++            let badgeString = NSMutableAttributedString(string: DeltaGramMessagePrice.isGram(requiresStars) ? DeltaGramMessagePrice.text(requiresStars) : "⭐️\(presentationStringsFormattedNumber(Int32(clamping: requiresStars), " "))", font: Font.with(size: 9.0, design: .round , weight: .bold), textColor: theme.list.itemCheckColors.foregroundColor)
+             if let range = badgeString.string.range(of: "⭐️") {
+                 badgeString.addAttribute(.attachment, value: UIImage(bundleImageName: "Premium/SendStarsPeerBadgeStarIcon")!, range: NSRange(range, in: badgeString.string))
+                 badgeString.addAttribute(.baselineOffset, value: 1.5, range: NSRange(range, in: badgeString.string))
+diff --git a/submodules/WebUI/Sources/WebAppMessagePreviewScreen.swift b/submodules/WebUI/Sources/WebAppMessagePreviewScreen.swift
+index 54597534..330ec7d3 100644
+--- a/submodules/WebUI/Sources/WebAppMessagePreviewScreen.swift
++++ b/submodules/WebUI/Sources/WebAppMessagePreviewScreen.swift
+@@ -486,10 +486,15 @@ public final class WebAppMessagePreviewScreen: ViewControllerComponentContainer
+             }
+             let renderedPeers = renderedPeers.compactMap({ $0 })
+             var totalAmount: StarsAmount = .zero
++            var totalGramCents: Int64 = 0
+             var chargingPeers: [EngineRenderedPeer] = []
+             for peer in renderedPeers {
+                 if let maybeAmount = sendPaidMessageStars[peer.peerId], let amount = maybeAmount {
+-                    totalAmount = totalAmount + amount
++                    if DeltaGramMessagePrice.isGram(amount.value) {
++                        totalGramCents += DeltaGramMessagePrice.cents(amount.value)
++                    } else {
++                        totalAmount = totalAmount + amount
++                    }
+                     chargingPeers.append(peer)
+                 }
+             }
+@@ -545,7 +550,7 @@ public final class WebAppMessagePreviewScreen: ViewControllerComponentContainer
+                 controller?.dismiss()
+             }
+             
+-            if totalAmount.value > 0 {
++            if totalAmount.value > 0 || totalGramCents > 0 {
+                 let controller = chatMessagePaymentAlertController(
+                     context: nil,
+                     presentationData: presentationData,
+@@ -554,6 +559,7 @@ public final class WebAppMessagePreviewScreen: ViewControllerComponentContainer
+                     count: 1,
+                     amount: totalAmount,
+                     totalAmount: totalAmount,
++                    totalGramCents: totalGramCents,
+                     hasCheck: false,
+                     navigationController: self.navigationController as? NavigationController,
+                     completion: { _ in
+diff --git a/submodules/TelegramCore/Sources/State/PendingMessageManager.swift b/submodules/TelegramCore/Sources/State/PendingMessageManager.swift
+index a3ff5108..2eaee299 100644
+--- a/submodules/TelegramCore/Sources/State/PendingMessageManager.swift
++++ b/submodules/TelegramCore/Sources/State/PendingMessageManager.swift
+@@ -94,6 +94,10 @@ extension AccountStateManager {
+     func subtractPaidMessageStars(attributes: [MessageAttribute]) {
+         for attribute in attributes {
+             if let attribute = attribute as? PaidStarsMessageAttribute {
++                // A price in Grams is not taken from the Stars, and the server sends the new Gram balance itself.
++                if DeltaGramMessagePrice.isGram(attribute.stars.value) {
++                    break
++                }
+                 self.starsContext?.add(balance: StarsAmount(value: -attribute.stars.value, nanos: (attribute.stars.value == 0 && attribute.stars.nanos != 0 ? -1 : 1) * attribute.stars.nanos))
+                 break
+             }
+diff --git a/submodules/TelegramCore/Sources/DeltaGram/DeltaGramMessagePrice.swift b/submodules/TelegramCore/Sources/DeltaGram/DeltaGramMessagePrice.swift
+new file mode 100644
+index 00000000..db48819e
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/DeltaGram/DeltaGramMessagePrice.swift
+@@ -0,0 +1,41 @@
++import Foundation
++
++/// The price of one private message, in Stars or in Grams. The server keeps both in one number: a value above
++/// `gramBase` is a price of `value - gramBase` hundredths of a Gram. A total for up to 100 messages keeps the
++/// hundredths in the remainder.
++public enum DeltaGramMessagePrice {
++    public static let gramBase: Int64 = 10_000_000
++    public static let maxGramCents: Int64 = 99_900
++
++    public static func isGram(_ value: Int64) -> Bool {
++        return value > self.gramBase
++    }
++
++    public static func cents(_ value: Int64) -> Int64 {
++        return self.isGram(value) ? value % self.gramBase : 0
++    }
++
++    /// What the Gram balance is counted in.
++    public static func nanos(cents: Int64) -> Int64 {
++        return cents * 10_000_000
++    }
++
++    public static func number(cents: Int64) -> String {
++        let rest = cents % 100
++        if rest == 0 {
++            return "\(cents / 100)"
++        } else if rest % 10 == 0 {
++            return "\(cents / 100).\(rest / 10)"
++        } else {
++            return "\(cents / 100)." + (rest < 10 ? "0" : "") + "\(rest)"
++        }
++    }
++
++    public static func text(cents: Int64) -> String {
++        return self.number(cents: cents) + " GRAM"
++    }
++
++    public static func text(_ value: Int64) -> String {
++        return self.text(cents: self.cents(value))
 +    }
 +}
