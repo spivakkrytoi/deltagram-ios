@@ -35038,7 +35038,7 @@ index ed6f4402..7b521441 100644
          "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
          "//submodules/SSignalKit/SSignalKit:SSignalKit",
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
-index 6013f525..93c68aa4 100644
+index 6013f525..188a8109 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
 @@ -123,6 +123,21 @@ private final class ChatMessageBubbleClippingNode: ASDisplayNode {
@@ -35112,24 +35112,41 @@ index 6013f525..93c68aa4 100644
          var bubblelessHeaderTime: BubblelessHeaderTime?
          var bubblelessHeaderRankOffset: CGFloat?
          var rankBadgeNodeSizeApply: (CGSize, () -> TextNode?, UIColor?) = (CGSize(), { nil }, nil)
-+        // DeltaGram: a granted prefix replaces the chat's own rank.
++        // DeltaGram: a prefix style is the background of the rank the person has in this chat.
 +        let namePrefix = incoming && !isCrosspostFromChannel ? deltaGramNamePrefix(message: firstMessage) : nil
          var ephemeralBadgeOriginY: CGFloat = 0.0
          var ephemeralBadgeNodeSizeApply: (CGSize, CGSize, () -> TextNode?) = (CGSize(), CGSize(), { nil })
          var boostNodeSizeApply: (CGSize, () -> TextNode?) = (CGSize(), { nil })
-@@ -3083,7 +3117,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -3083,6 +3117,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                  var rankBadgeColor: UIColor?
                  var boostBadgeString: NSAttributedString?
                  if incoming {
--                    if let authorRank = authorRank {
-+                    if let namePrefix {
-+                        rankBadgeColor = namePrefix.textColor
-+                        rankBadgeString = NSAttributedString(string: namePrefix.text, font: Font.semibold(inlineBotPrefixFont.pointSize), textColor: namePrefix.textColor)
-+                    } else if let authorRank = authorRank {
++                    var rankIsPlaceholder = false
+                     if let authorRank = authorRank {
                          var defaultRankColor = messageTheme.secondaryTextColor
                          let string: String
-                         switch authorRank {
-@@ -4315,6 +4352,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -3106,6 +3141,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+                                 if rank == "0️⃣" {
+                                     string = item.presentationData.strings.Chat_TagPlaceholder
+                                     defaultRankColor = defaultRankColor.withMultipliedAlpha(0.5)
++                                    rankIsPlaceholder = true
+                                 } else {
+                                     string = rank
+                                 }
+@@ -3119,6 +3155,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+                     } else if authorIsChannel, case .peer = item.chatLocation {
+                         rankBadgeString = NSAttributedString(string: " \(item.presentationData.strings.Channel_Status)", font: inlineBotPrefixFont, textColor: messageTheme.secondaryTextColor)
+                     }
++                    if let namePrefix {
++                        // DeltaGram: the person's own text stands in only where the chat gave them no rank.
++                        let text = rankIsPlaceholder ? namePrefix.text : (rankBadgeString?.string ?? namePrefix.text)
++                        rankBadgeColor = namePrefix.textColor
++                        rankBadgeString = NSAttributedString(string: text, font: Font.semibold(inlineBotPrefixFont.pointSize), textColor: namePrefix.textColor)
++                    }
+                 }
+                 
+                 var viaSuffix: NSAttributedString?
+@@ -4315,6 +4357,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                  currentCredibilityIcon: currentCredibilityIcon,
                  authorVerificationIcon: authorVerificationIcon,
                  rankBadgeNodeSizeApply: rankBadgeNodeSizeApply,
@@ -35137,7 +35154,7 @@ index 6013f525..93c68aa4 100644
                  ephemeralBadgeNodeSizeApply: ephemeralBadgeNodeSizeApply,
                  ephemeralBadgeOriginY: layoutInsets.top + ephemeralBadgeOriginY + detachedContentNodesHeight + additionalTopHeight,
                  ephemeralBadgeIconSize: ephemeralBadgeIconSize,
-@@ -4400,6 +4438,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -4400,6 +4443,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          currentCredibilityIcon: (EmojiStatusComponent.Content, UIColor?)?,
          authorVerificationIcon: EmojiStatusComponent.Content?,
          rankBadgeNodeSizeApply: (CGSize, () -> TextNode?, UIColor?),
@@ -35145,7 +35162,7 @@ index 6013f525..93c68aa4 100644
          ephemeralBadgeNodeSizeApply: (CGSize, CGSize, () -> TextNode?),
          ephemeralBadgeOriginY: CGFloat,
          ephemeralBadgeIconSize: CGSize,
-@@ -4474,6 +4513,14 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -4474,6 +4518,14 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          
          strongSelf.authorNameColor = authorNameColor
          strongSelf.authorRank = authorRank
@@ -35160,7 +35177,7 @@ index 6013f525..93c68aa4 100644
          
          strongSelf.replyRecognizer?.allowBothDirections = false//!item.context.sharedContext.immediateExperimentalUISettings.unidirectionalSwipeToReply
          strongSelf.view.disablesInteractiveTransitionGestureRecognizer = false//!item.context.sharedContext.immediateExperimentalUISettings.unidirectionalSwipeToReply
-@@ -5117,7 +5164,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -5117,7 +5169,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                  
                  var rankBackgroundColor: UIColor
                  var rankBackgroundBaseAlpha: CGFloat = 0.0
@@ -35172,7 +35189,7 @@ index 6013f525..93c68aa4 100644
                      rankBackgroundColor = rankBadgeColor.withMultipliedAlpha(0.2)
                      rankBackgroundBaseAlpha = 0.5
                  } else {
-@@ -5145,6 +5195,20 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -5145,6 +5200,20 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                      animation.animator.updateAlpha(layer: rankBackgroundNode.layer, alpha: hasTitleTopicNavigation ? 0.0 : rankBackgroundBaseAlpha, completion: nil)
                  }
              
@@ -35193,7 +35210,7 @@ index 6013f525..93c68aa4 100644
                  let rankButtonNode: HighlightTrackingButtonNode
                  if let currentButton = strongSelf.rankButtonNode {
                      rankButtonNode = currentButton
-@@ -8150,7 +8214,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+@@ -8150,7 +8219,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
          item.controllerInteraction.openGroupBoostInfo(peer.id, boostCount)
      }
      @objc private func rankButtonPressed() {
